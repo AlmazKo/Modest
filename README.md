@@ -1,45 +1,67 @@
 # Modest
 
-**A fast, native text editor for Mac. Free and open source.** Open a note from Finder and fix a typo. Open a huge log and jump straight to the line you need. When the answer is in another file, open the surrounding folder and keep going.
+**A fast, native Mac editor, free for personal and commercial use.** From a ten-line config to a gigabyte log, Modest keeps the focus on the file. It’s open source, with an AppKit interface and Metal text rendering. Every feature is included.
 
-Modest brings the simplicity of Sublime Text to a Mac editor with a few familiar moves from IntelliJ IDEA. Say a coding agent has just edited your project. Pick a changed file in the sidebar, click a mark beside a line to see the previous version, then follow a method call to its declaration. Press **Back** and you’re right where you can make the fix.
+**Coming from Sublime Text?** Keep the lightweight workflow and familiar key bindings. Modest also opens CSV and TSV files as editable tables and Markdown as a formatted page. These views are built in. In our small-file launch test, Modest opened faster than Sublime Text. [See the measurements below](#performance).
 
-![TrailNotes open with three tabs, a file tree, a folded JSON object and Git change markers](docs/images/folder.png)
+**Coming from IntelliJ IDEA?** Keep your editing habits when a task is too small to open a project. The IDEA keymap, Go to Declaration, and inline Git changes make an unfamiliar folder feel familiar. You can review a patch or make a quick fix without waiting for a project index.
 
-*Reviewing a settings change in TrailNotes. Blue gutter marks show the edited lines. The red underline flags a trailing comma.*
+![Modest with a folder open, several tabs, and Git changes visible](docs/images/folder.png)
 
-## Install on macOS 26 or later
+## Install
+
+Download the [DMG](https://github.com/AlmazKo/Modest/releases/latest) for Apple Silicon Macs running macOS 26 or later, or install with Homebrew.
 
 ```sh
 brew install --cask AlmazKo/tap/modest
 ```
 
-You can also [download the signed DMG](https://github.com/AlmazKo/Modest/releases/download/v0.1/Modest-0.1.dmg) and drag Modest to Applications.
+## From one file to a folder
 
-## A few everyday edits
+Work in a single file or a whole repository. Any folder can be your **scope** for browsing, search, and Git changes. Save the folders you come back to and switch between them without setting up a project.
 
-**CSV and TSV tables.** Select the distances for four hikes to see their total and average in the status bar. Edit a cell in place to update the file.
+## Gallery
 
-[![Four selected distances in a CSV table, with a sum of 30.8 km and an average of 7.7 km in the status bar.](docs/images/csv-table.png)](docs/images/csv-table.png)
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Quick edits without opening a project</strong><br>
+      <a href="docs/images/single-file.png"><img src="docs/images/single-file.png" width="460" alt="A YAML file in a single-file window"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Stay oriented in large files</strong><br>
+      <a href="docs/images/large-file.png"><img src="docs/images/large-file.png" width="460" alt="SQLite source at line 120,000 with the minimap visible"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>TypeScript</strong><br>
+      <a href="docs/images/typescript.png"><img src="docs/images/typescript.png" width="460" alt="Highlighted TypeScript source"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Rust</strong><br>
+      <a href="docs/images/rust.png"><img src="docs/images/rust.png" width="460" alt="Highlighted Rust source"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>SQL</strong><br>
+      <a href="docs/images/sql.png"><img src="docs/images/sql.png" width="460" alt="A highlighted SQL query"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Markdown as a formatted page</strong><br>
+      <a href="docs/images/markdown.png"><img src="docs/images/markdown.png" width="460" alt="Rendered Markdown with a table and code samples"></a>
+    </td>
+  </tr>
+</table>
 
-| | |
-|---|---|
-| **Quick YAML edit**<br>[![Set the preview server port to 8080 in a single-file window.](docs/images/single-file.png)](docs/images/single-file.png)<br>Set the preview server port to 8080 in a single-file window. | **Large C file**<br>[![Jump to line 120,000 of SQLite with the minimap and status bar visible.](docs/images/large-file.png)](docs/images/large-file.png)<br>Jump to line 120,000 of SQLite with the minimap and status bar visible. |
-| **TypeScript**<br>[![Filter a typed list of trails by distance and sort the results.](docs/images/typescript.png)](docs/images/typescript.png)<br>Filter a typed list of trails by distance and sort the results. | **Rust**<br>[![Calculate elevation gain from successive samples and check it with a unit test.](docs/images/rust.png)](docs/images/rust.png)<br>Calculate elevation gain from successive samples and check it with a unit test. |
-| **SQL**<br>[![Join trails to trip reports and sort by the most recent visit.](docs/images/sql.png)](docs/images/sql.png)<br>Join trails to trip reports and sort by the most recent visit. | **Markdown**<br>[![Read a trail guide with a route table and highlighted TypeScript in light mode.](docs/images/markdown.png)](docs/images/markdown.png)<br>Read a trail guide with a route table and highlighted TypeScript in light mode. |
+**CSV and TSV as editable tables**
 
-## Folder scopes
+[![CSV data in the table view](docs/images/csv-table.png)](docs/images/csv-table.png)
 
-A **scope** is a lightweight alternative to a project. Any folder can be your focus. Make a module the root of the sidebar and both **Go to File** (⇧⌘O) and **Find in Files** (⇧⌘F) search just that module. Move up to the repository root to widen the search again. If you often return to a folder, right-click its name and choose **Add to Scopes**. The star menu above the sidebar lets you switch between saved folders, even across repositories.
+## Performance
 
-## Editing and navigation
-
-- **Browse changes as you read.** Git marks changed files in the tree and changed lines in the gutter. Click a line marker to see what was there at HEAD.
-- **Move through code with the keyboard.** Jump to a declaration, return to your last edit, or expand a selection to the enclosing expression. Use multiple carets to edit repeated text in one pass.
-- **Read Markdown as a formatted page.** Use the heading outline to jump between sections, read tables and highlighted code blocks, then switch to source to make an edit.
-- **Keep the window tidy.** Arrow through files in the sidebar to reuse a single preview tab. Start editing or double-click to keep a file open.
-
-## Performance on macOS
+On an M5 Max, Modest showed a small file’s name in the window title after a median of **152 ms**, compared with **361 ms** for Sublime Text and **3.04 s** for IntelliJ IDEA. IDEA opened the containing project in this test. With a folder and a ten-line YAML file open, Modest used **66.1 MiB** of memory.
 
 ![Time to open the small text file in six Mac editors](docs/images/startup.svg)
 
@@ -47,17 +69,13 @@ A **scope** is a lightweight alternative to a project. Any folder can be your fo
 
 ![Memory after opening 100 MB of XML in six Mac editors](docs/images/memory.svg)
 
-On an M5 Max, the median time from launch to the small text file’s name appearing in the window title was **152 ms for Modest and 361 ms for Sublime Text**. Modest used **66.1 MiB** with a folder and its ten-line YAML file open. The folder series sampled memory after 15 seconds. The XML series sampled when the process tree reached one second of low CPU activity. [Eight file workloads, five metrics, charts and raw trials](docs/performance/2026-12-13/editor-matrix.md)
+[Benchmark setup and results for six Mac editors](docs/performance/2026-12-13/editor-matrix.md)
 
-## Where Modest draws the line
+## Project direction
 
-Modest stays focused on classic text editing and syntax highlighting. Folder navigation works without a project file or a repository-wide symbol index. Builds, debugging and agent conversations live in the tools you already use.
+Modest stays focused on editing files. Development priorities are faster startup, smooth scrolling in large files, and lower memory use across tabs. Scripts run in your terminal. Builds and debugging stay in your existing tools.
 
-## Where Modest is headed
-
-Development focuses on faster startup, smoother scrolling in large files, and lower memory use across tabs. The benchmark suite tracks launch time and memory use across six Mac editors.
-
-Run opens the current script in your terminal. Build configuration and debugging remain in external tools.
+[Editor specification](docs/spec/README.md)
 
 ## Build from source
 
