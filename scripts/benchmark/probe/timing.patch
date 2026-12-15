@@ -1,0 +1,101 @@
+--- a/Sources/main.swift
++++ b/Sources/main.swift
+@@ -82,3 +82,3 @@
+         }
+-        Trace.mark("window created")
++        ph("window_created"); Trace.mark("window created")
+         docs = [Doc()]
+@@ -126,3 +126,3 @@
+         window.makeFirstResponder(editor)
+-        Trace.mark("window configured")
++        ph("window_configured"); Trace.mark("window configured")
+         window.makeKeyAndOrderFront(nil)
+@@ -131,3 +131,3 @@
+         CATransaction.flush()
+-        Trace.mark("first frame presented")
++        ph("first_frame_presented"); Trace.mark("first frame presented")
+         if Trace.mode == "exit" { exit(0) }
+@@ -547,3 +547,3 @@
+         if let url { NSDocumentController.shared.noteNewRecentDocumentURL(url) }
+-        Trace.mark("menu")
++        ph("menu"); Trace.mark("menu")
+     }
+@@ -551,3 +551,3 @@
+     func applicationDidFinishLaunching(_ notification: Notification) {
+-        Trace.mark("did finish launching")
++        ph("did_finish_launching"); Trace.mark("did finish launching")
+         refreshGit()   // after the first frame: the file opened at launch
+@@ -564,2 +564,3 @@
+     func application(_ application: NSApplication, open urls: [URL]) {
++        ph("received")
+         openedByRequest = true
+@@ -1299,2 +1300,3 @@
+         do {
++            ph("checked")
+             let data = try DocumentFile.read(u)
+@@ -1306,2 +1308,3 @@
+             // in it is taken over by any file. Otherwise the file gets a new tab beside the current one.
++            ph("readBytes")
+             let outside = isOutside(u)
+@@ -1320,3 +1323,5 @@
+             if !blank { history.note(here) }
++            ph("leave")
+             remember()
++            ph("remembered")
+             // There is one preview tab at most: wherever it is, it is the one taken over.
+@@ -1334,2 +1339,3 @@
+             }
++            ph("tab")
+             refuse(nil)
+@@ -1337,2 +1343,3 @@
+             read(u, data)
++            ph("loaded")
+             State.shared.note(file: u.path)
+@@ -1341,7 +1348,11 @@
+             State.shared.save()
++            ph("saved")
+             NSDocumentController.shared.noteNewRecentDocumentURL(u)
++            ph("recent")
+             tree?.select(u)
+             updateTitle()
++            ph("title")
+             askGit(whole: false)
+             window.makeFirstResponder(editor)
++            ph("finished")
+             return true
+@@ -1868,2 +1879,18 @@
+ #endif
++private var phaseEvents = [(String, Double)]()
++private var phaseFile: FileHandle?
++func phStart() {
++    if let p = ProcessInfo.processInfo.environment["TIMING_FILE"] { phaseFile = FileHandle(forWritingAtPath:p); phaseFile?.seekToEndOfFile() }
++}
++func ph(_ name: String) {
++    phaseEvents.append((name, ProcessInfo.processInfo.systemUptime))
++}
++func phPaint(_ lines: Int) {
++    CATransaction.flush()
++    ph("paint" + String(lines))
++    if let f = phaseFile { f.write(Data(phaseEvents.map { $0.0 + " " + String($0.1) + "\n" }.joined().utf8)) }
++    phaseEvents.removeAll(keepingCapacity: true)
++}
++
++phStart(); ph("main")
+ Trace.mark("main")
+@@ -1871,3 +1898,3 @@
+ let app = NSApplication.shared
+-Trace.mark("NSApplication")
++ph("NSApplication"); Trace.mark("NSApplication")
+ let delegate = AppDelegate()
+--- a/Sources/EditorView.swift
++++ b/Sources/EditorView.swift
+@@ -648,3 +648,5 @@
+         let t0 = DispatchTime.now().uptimeNanoseconds
++        ph("draw" + String(buffer.lines.count))
+         guard let drawable = metalLayer.nextDrawable() else { return }
++        ph("drawable" + String(buffer.lines.count))
+         redrawScheduled = false   // An immediate launch or resize draw covers pending updates.
+@@ -661,2 +663,3 @@
+         drawable.present()
++        phPaint(buffer.lines.count)
+     }

@@ -1,0 +1,532 @@
+import AppKit
+
+private extension NSToolbarItem.Identifier {
+    static let outline = NSToolbarItem.Identifier("outline")
+    static let render = NSToolbarItem.Identifier("render")
+    static let run = NSToolbarItem.Identifier("run")
+    static let addRow = NSToolbarItem.Identifier("addrow")
+    static let treeOptions = NSToolbarItem.Identifier("treeOptions")
+    static let scopes = NSToolbarItem.Identifier("scopes")
+    static let sidebar = NSToolbarItem.Identifier("sidebar")   // ours, not the system's: its symbol comes a size too large
+    static let search = NSToolbarItem.Identifier("search")
+    static let tabs = NSToolbarItem.Identifier("tabs")
+    static let errors = NSToolbarItem.Identifier("errors")
+}
+
+/// A toolbar button as the system draws one — its glass disc — but as the item's own view. The bar offers two
+/// distances only: items side by side share one capsule, and its `.space` sets them a button's width apart.
+/// A view of ours stands as near its neighbours as we make it wide.
+final class DiscItem: NSToolbarItem {
+    private let button = NSButton()
+    /// Set: a press opens it under the button, as a pull-down would.
+    var menu: NSMenu?
+    /// A menu made as the button is pressed; while set, the button is a pull-down — a capsule, an arrow beside its symbol.
+    var onMenu: (() -> NSMenu?)? { didSet { reshape() } }
+    private var width: NSLayoutConstraint!
+    private static let side: CGFloat = 26, gap: CGFloat = 2, arrow: CGFloat = 13
+
+    private func reshape() {
+        let pullsDown = onMenu != nil
+        button.borderShape = pullsDown ? .capsule : .circle
+        let w = DiscItem.side + (pullsDown ? DiscItem.arrow : 0)
+        button.frame.size.width = w
+        width.constant = w + DiscItem.gap
+        button.image = pullsDown ? image.map(DiscItem.withArrow) : image
+    }
+
+    /// The symbol and, after it, the small arrow a pull-down carries.
+    private static func withArrow(_ symbol: NSImage) -> NSImage {
+        guard let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 7.5, weight: .bold)) else { return symbol }
+        let space: CGFloat = 4, size = NSSize(width: symbol.size.width + space + chevron.size.width, height: max(symbol.size.height, chevron.size.height))
+        let image = NSImage(size: size, flipped: false) { _ in
+            symbol.draw(in: NSRect(x: 0, y: (size.height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height))
+            chevron.draw(in: NSRect(x: symbol.size.width + space, y: (size.height - chevron.size.height) / 2, width: chevron.size.width, height: chevron.size.height))
+            return true
+        }
+        image.isTemplate = symbol.isTemplate
+        image.accessibilityDescription = symbol.accessibilityDescription
+        return image
+    }
+
+    /// Opens the menu under the button, as a press on it does.
+    func showMenu() {
+        guard let menu = onMenu?() ?? menu else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 6), in: button)
+    }
+
+    override init(itemIdentifier: NSToolbarItem.Identifier) {
+        super.init(itemIdentifier: itemIdentifier)
+        let side = DiscItem.side, gap = DiscItem.gap   // the bar adds some 7 pt of its own between two items
+        button.bezelStyle = .glass
+        button.borderShape = .circle
+        button.imagePosition = .imageOnly
+        button.title = ""
+        button.target = self
+        button.action = #selector(pressed)
+        // In a plain view: a button handed over as it is gets the bar's capsule round it, shared with the next one.
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: side + gap, height: side))
+        button.frame = NSRect(x: gap / 2, y: 0, width: side, height: side)
+        box.addSubview(button)
+        width = box.widthAnchor.constraint(equalToConstant: side + gap)
+        width.isActive = true
+        box.heightAnchor.constraint(equalToConstant: side).isActive = true
+        view = box
+        isBordered = false   // said outright: left unsaid, the bar draws its capsule round the lot
+    }
+
+    override var image: NSImage? { didSet { reshape() } }
+    /// What the button opens is open: its symbol takes the accent colour, as a pressed-in toolbar button's does.
+    /// What the button opens is open: the disc itself takes the accent colour, as a button pressed in. The symbol stays
+    /// a template — on a tinted button the system draws it in the colour that reads there, in a window at the front or not.
+    var isOn = false { didSet { button.bezelColor = isOn ? .controlAccentColor : nil } }
+    // Kept here: an item whose view is not a control hands its action and target to nobody, and gives nil back.
+    private var pressAction: Selector?
+    private weak var pressTarget: AnyObject?
+    override var action: Selector? { get { pressAction } set { pressAction = newValue } }
+    override var target: AnyObject? { get { pressTarget } set { pressTarget = newValue } }
+    override var toolTip: String? { didSet { button.toolTip = toolTip } }
+
+    /// Debug: what a click on the button does.
+    func press() { pressed() }
+
+    @objc private func pressed() {
+        if onMenu != nil || menu != nil { showMenu(); return }
+        if let action { NSApp.sendAction(action, to: target, from: self) }
+    }
+}
+
+/// The window toolbar, and the find strip that drops down under it on ⌘F or the magnifier: the search field,
+/// IDEA's case / words / regex / in-selection, a "3/17" counter, previous and next, and — after ⌘R — replace.
+/// The toolbar itself keeps only buttons: its width belongs to the file tabs.
+@MainActor final class FindToolbar: NSObject, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuDelegate {
+    let toolbar = NSToolbar(identifier: "main")
+    /// The strip; the root view shows it under the toolbar while a search is on.
+    let strip = NSView()
+    static let stripHeight: CGFloat = 36
+    /// The editor of the tab on screen: what is searched.
+    var editor: EditorView {
+        didSet {
+            oldValue.onMatchesChange = nil
+            editor.onMatchesChange = { [weak self] in self?.updateCounter() }
+        }
+    }
+    /// The open files, in the middle of the toolbar.
+    let tabs = TabStrip()
+    private let tabsItem = NSToolbarItem(itemIdentifier: .tabs)
+    /// There while the file has syntax errors: a red mark that opens the list of them; choosing one goes to it.
+    private let errorsItem = DiscItem(itemIdentifier: .errors)
+    private let searchItem = DiscItem(itemIdentifier: .search)
+    private let field = NSSearchField()
+    private let options = SearchOption.control(includesSelection: false)
+    private let nav = NSSegmentedControl(images: [NSImage(systemSymbolName: "chevron.up", accessibilityDescription: String(localized: .toolbarPrevious))!,
+                                                  NSImage(systemSymbolName: "chevron.down", accessibilityDescription: String(localized: .toolbarNext))!],
+                                         trackingMode: .momentary, target: nil, action: nil)
+    private let replaceActions = NSSegmentedControl(labels: [String(localized: .toolbarReplace), String(localized: .searchReplaceAll)], trackingMode: .momentary, target: nil, action: nil)
+    /// Shown for Markdown files only: opens the headings tree.
+    let outlineItem = DiscItem(itemIdentifier: .outline)
+    let renderItem = DiscItem(itemIdentifier: .render)
+    /// Shown over a script: runs it in the terminal.
+    let runItem = DiscItem(itemIdentifier: .run)
+    /// Shown while a CSV file is a table: a new row under the cursor's.
+    let addRowItem = DiscItem(itemIdentifier: .addRow)
+    // Over the sidebar, beside its toggle: expand or collapse the selected folder, and what the rows show.
+    // Plain items side by side, not a group: the toolbar puts neighbours on one island, with no rule between them.
+    private let counter = NSTextField(labelWithString: "")
+    private let replaceField = NSTextField()
+    private var pushed: SearchQuery?
+    private var replaceVisible = false
+    private(set) var isActive = false
+    /// The strip came or went: the root view makes room for it.
+    var onShown: ((Bool) -> Void)?
+
+    init(editor: EditorView) {
+        self.editor = editor
+        super.init()
+        field.placeholderString = String(localized: .searchField)
+        field.delegate = self
+        field.target = self
+        field.action = #selector(fieldAction)
+        (field.cell as? NSSearchFieldCell)?.sendsWholeSearchString = true
+        field.recentsAutosaveName = "FindRecents"
+        let recents = NSMenu(title: String(localized: .toolbarRecent))
+        recents.addItem(withTitle: String(localized: .toolbarRecentSearches), action: nil, keyEquivalent: "").tag = NSSearchField.recentsTitleMenuItemTag
+        recents.addItem(withTitle: "", action: nil, keyEquivalent: "").tag = NSSearchField.recentsMenuItemTag
+        recents.addItem(.separator())
+        recents.addItem(withTitle: String(localized: .toolbarClearRecentSearches), action: nil, keyEquivalent: "").tag = NSSearchField.clearRecentsMenuItemTag
+        field.searchMenuTemplate = recents
+        field.controlSize = .small
+        field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
+        options.target = self; options.action = #selector(optionChanged)
+        options.toolTip = String(localized: .searchOptionsHelp)
+        nav.target = self; nav.action = #selector(navigate)
+        nav.toolTip = String(localized: .searchNavigationHelp)
+        replaceActions.target = self; replaceActions.action = #selector(replaceAction)
+        for control in [nav, replaceActions] as [NSControl] { control.controlSize = .small; control.font = .systemFont(ofSize: NSFont.smallSystemFontSize) }
+
+        counter.textColor = .secondaryLabelColor
+        counter.alignment = .center
+        counter.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        counter.widthAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+
+        replaceField.placeholderString = String(localized: .toolbarReplace)
+        replaceField.delegate = self
+        replaceField.bezelStyle = .roundedBezel
+        replaceField.controlSize = .small
+        replaceField.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
+        // One row, from the left. No Done: the magnifier above, lit while the strip is open, and Esc close it.
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = NSStackView(views: [field, options, counter, nav, replaceField, replaceActions, gap])
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        strip.addSubview(row)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        replaceField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -10),
+            row.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
+            field.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
+            replaceField.widthAnchor.constraint(equalTo: field.widthAnchor),
+        ])
+        for view in [replaceField, replaceActions] { view.isHidden = true }
+
+        tabs.frame = NSRect(x: 0, y: 0, width: 400, height: 24)
+        tabsItem.view = tabs
+        tabsItem.minSize = NSSize(width: 120, height: 24)     // deprecated, and still the only way to say "all the
+        tabsItem.maxSize = NSSize(width: 10000, height: 24)   // room the buttons leave": constraints overflow the toolbar
+        tabsItem.label = String(localized: .menuTabs)
+        tabsItem.isBordered = false
+
+        // Drawn red here: the toolbar tints a template image its own grey.
+        if let mark = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: String(localized: .toolbarSyntaxErrors))?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)) {
+            let red = NSImage(size: mark.size, flipped: false) { rect in
+                mark.draw(in: rect)
+                NSColor.systemRed.set()
+                rect.fill(using: .sourceAtop)
+                return true
+            }
+            red.isTemplate = false
+            red.accessibilityDescription = String(localized: .toolbarSyntaxErrors)
+            errorsItem.image = red
+        }
+        errorsItem.label = String(localized: .toolbarErrors)
+        errorsItem.isHidden = true
+        errorsItem.menu = NSMenu()
+        errorsItem.menu?.delegate = self
+
+        searchItem.image = FindToolbar.symbol("magnifyingglass", String(localized: .menuFind), size: 10.5)
+        searchItem.label = String(localized: .menuFind)
+        searchItem.toolTip = String(localized: .searchFindHelp)
+        searchItem.target = self
+        searchItem.action = #selector(toggleFind(_:))
+
+        outlineItem.image = FindToolbar.symbol("list.bullet", String(localized: .commandFileStructure), size: 10.5)   // Books' Table of Contents
+        outlineItem.label = String(localized: .commandFileStructure)
+        outlineItem.toolTip = String(localized: .toolbarOutlineHelp)
+        outlineItem.action = #selector(AppDelegate.showOutline(_:))
+        outlineItem.isHidden = true
+        runItem.image = FindToolbar.symbol("play.fill", String(localized: .commandRun), size: 11)   // Xcode's: a template, the toolbar's own ink
+        runItem.label = String(localized: .commandRun)
+        runItem.action = #selector(AppDelegate.runFile(_:))
+        runItem.isHidden = true
+        addRowItem.image = FindToolbar.symbol("plus", String(localized: .sheetAddRowBelow), size: 11)
+        addRowItem.label = String(localized: .sheetAddRowBelow)
+        addRowItem.toolTip = String(localized: .toolbarAddRowHelp)
+        addRowItem.action = #selector(AppDelegate.addTableRow(_:))
+        addRowItem.isHidden = true
+        renderItem.label = String(localized: .commandToggleRenderMarkdown)
+        renderItem.action = #selector(AppDelegate.toggleRenderMarkdown(_:))
+        renderItem.isHidden = true
+        showRendering()
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        editor.onMatchesChange = { [weak self] in self?.updateCounter() }
+    }
+
+    // MARK: NSToolbarDelegate
+
+    /// The buttons are `DiscItem`s, an island each: no spaces between them, the bar's own would set them a button's width apart.
+    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .render, .outline, .search] }
+
+    /// Markup's angle brackets, struck out while Markdown is shown without its markup, whole while it is shown as written.
+    /// The file on screen is CSV or TSV: the button is a table's, filled while the table is shown.
+    var rendersTable = false { didSet { if rendersTable != oldValue { showRendering() } } }
+
+    func showRendering() {
+        let on = Settings.renderMarkdown
+        if rendersTable {
+            renderItem.image = FindToolbar.symbol(on ? "tablecells.fill" : "tablecells", String(localized: .commandToggleRenderMarkdown), size: 11)
+            renderItem.toolTip = on ? String(localized: .toolbarTableOnHelp) : String(localized: .toolbarTableOffHelp)
+            return
+        }
+        renderItem.image = FindToolbar.markupImage(struck: on)
+        renderItem.toolTip = on ? String(localized: .toolbarShowSourceHelp) : String(localized: .toolbarShowRenderedHelp)
+    }
+
+    /// A button's symbol a size down from what the toolbar would make it: in the low bar the system's own are too heavy for their discs.
+    /// A symbol that fills its box (a framed sidebar, a star) is taken smaller still, to weigh what the magnifier does.
+    static func symbol(_ name: String, _ label: String, size: CGFloat = 12) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: label)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .regular))
+    }
+
+    /// Our own drawing: the system has "</>" but not a struck-out one. A template, so the toolbar tints it.
+    private static func markupImage(struck: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: 17, height: 13), flipped: false) { _ in
+            let fit = NSAffineTransform()
+            fit.scale(by: 17.0 / 21)   // drawn on 21 by 16, shown a size down like the other buttons' symbols
+            fit.concat()
+            let brackets = NSBezierPath()
+            brackets.move(to: NSPoint(x: 6, y: 12.5)); brackets.line(to: NSPoint(x: 1.6, y: 8)); brackets.line(to: NSPoint(x: 6, y: 3.5))
+            brackets.move(to: NSPoint(x: 15, y: 12.5)); brackets.line(to: NSPoint(x: 19.4, y: 8)); brackets.line(to: NSPoint(x: 15, y: 3.5))
+            brackets.lineWidth = 1.7
+            brackets.lineCapStyle = .round
+            brackets.lineJoinStyle = .round
+            NSColor.black.setStroke()
+            brackets.stroke()
+            if struck {
+                let strike = NSBezierPath()
+                // From the top left down, as the system strikes its symbols out: the other way it would read as "</>".
+                strike.move(to: NSPoint(x: 7.2, y: 15)); strike.line(to: NSPoint(x: 13.8, y: 1)) // steep, through the gap between the brackets
+                strike.lineCapStyle = .round
+                // A gap either side of the stroke, as the system's struck-out symbols have: the line reads as lying over the brackets.
+                NSGraphicsContext.current?.compositingOperation = .destinationOut
+                strike.lineWidth = 3.6
+                strike.stroke()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                strike.lineWidth = 1.7
+                strike.stroke()
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = String(localized: .commandToggleRenderMarkdown)
+        return image
+    }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { order }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        FindToolbar.sidebarItems + [.tabs, .flexibleSpace, .errors, .space, .run, .addRow, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        switch id {
+        case .outline: return outlineItem
+        case .render: return renderItem
+        case .run: return runItem
+        case .addRow: return addRowItem
+        case .sidebar:
+            let item = NSToolbarItem(itemIdentifier: .sidebar)
+            item.image = FindToolbar.symbol("sidebar.left", String(localized: .commandToggleSidebar), size: 10.5)
+            item.label = String(localized: .commandToggleSidebar)
+            item.toolTip = String(localized: .toolbarSidebarHelp)
+            item.isBordered = true
+            item.action = #selector(AppDelegate.toggleProjectFiles(_:))
+            return item
+        case .treeOptions:   // in the bar, not in the folder's row: it says how everything under it is shown
+            let item = NSMenuToolbarItem(itemIdentifier: .treeOptions)
+            item.image = FindToolbar.symbol("ellipsis", String(localized: .toolbarShow))
+            item.label = String(localized: .toolbarShow)
+            item.toolTip = String(localized: .toolbarWhatTheFileListShows)
+            item.isBordered = true
+            item.showsIndicator = false
+            item.menu = FileTreeController.optionsMenu()
+            return item
+        case .scopes:   // the folders kept to come back to; the app's delegate fills the menu as it opens
+            let item = NSMenuToolbarItem(itemIdentifier: .scopes)
+            item.image = FindToolbar.symbol("star", String(localized: .toolbarScopes), size: 10.5)
+            item.label = String(localized: .toolbarScopes)
+            item.toolTip = String(localized: .toolbarScopes)
+            item.isBordered = true
+            item.showsIndicator = true   // a pull-down of its own, as Finder's Group button: the arrow also keeps it out of the "…"'s capsule
+            item.menu = scopesMenu
+            return item
+        case .search: return searchItem
+        case .tabs: return tabsItem
+        case .errors: return errorsItem
+        default: return nil
+        }
+    }
+
+    /// What sits over the sidebar, left to right; put at the start of the toolbar when a folder is opened.
+    static let sidebarItems: [NSToolbarItem.Identifier] = [.sidebar, .flexibleSpace, .scopes, .treeOptions, .sidebarTrackingSeparator]
+    let scopesMenu = NSMenu(title: String(localized: .toolbarScopes))
+
+    // MARK: Errors
+
+    /// `status`: what the editor says of its errors ("13 errors", or the one under the caret); nil hides the button.
+    func showErrors(_ status: String?) {
+        errorsItem.isHidden = status == nil
+        errorsItem.toolTip = status
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let menuLimit = 60
+        let all = editor.errorList
+        for (i, error) in all.prefix(menuLimit).enumerated() {
+            let item = menu.addItem(withTitle: "", action: #selector(pickError(_:)), keyEquivalent: "")
+            let title = NSMutableAttributedString(string: "\(error.line + 1):\(error.column + 1)  ", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor])
+            title.append(NSAttributedString(string: error.message, attributes: [.font: NSFont.menuFont(ofSize: 13)]))
+            item.attributedTitle = title
+            item.target = self
+            item.tag = i
+        }
+        if all.count > menuLimit { menu.addItem(withTitle: String(localized: .toolbarMoreErrors(all.count - menuLimit)), action: nil, keyEquivalent: "") }
+    }
+
+    @objc private func pickError(_ sender: NSMenuItem) {
+        let all = editor.errorList
+        guard all.indices.contains(sender.tag) else { return }
+        editor.goTo(line: all[sender.tag].line + 1, column: all[sender.tag].column + 1)
+        editor.window?.makeFirstResponder(editor)
+    }
+
+    /// The buttons over the sidebar go with it; the Scopes one is there only once some folder has been made a scope.
+    func showTreeOptions(_ shown: Bool) {
+        sidebarShown = shown
+        applyScopes()
+    }
+    private var sidebarShown = true
+    var hasScopes = false { didSet { applyScopes() } }
+    private func applyScopes() {
+        for item in toolbar.items {
+            if item.itemIdentifier == .treeOptions { item.isHidden = !sidebarShown }
+            if item.itemIdentifier == .scopes { item.isHidden = !(sidebarShown && hasScopes) }
+        }
+    }
+
+    func insertSidebarItems() {
+        for (index, id) in FindToolbar.sidebarItems.enumerated() { toolbar.insertItem(withItemIdentifier: id, at: index) }
+        applyScopes()
+    }
+
+    // MARK: Showing
+
+    /// The strip is there while a search is on; its replace controls only after ⌘R.
+    private func setActive(_ active: Bool, replace: Bool) {
+        let changed = active != isActive
+        isActive = active
+        replaceVisible = active && replace
+        for view in [replaceField, replaceActions] { view.isHidden = !replaceVisible }
+        searchItem.isOn = active
+        if changed { onShown?(active) }
+    }
+
+    /// The toolbar button opens the strip and closes it again; ⌘F only ever opens it.
+    @objc private func toggleFind(_ sender: Any?) {
+        if isActive { close() } else { show(replace: false) }
+    }
+
+    /// ⌘F / ⌘R. A one-line selection becomes the query. (Searching within a selection of several lines is put away for now.)
+    func show(replace: Bool) {
+        setActive(true, replace: replace || replaceVisible)
+        let (s, e) = editor.selectionRange
+        if s.line == e.line, let text = editor.selectedText, !text.isEmpty { field.stringValue = text }
+        if replace && !field.stringValue.isEmpty {
+            field.window?.makeFirstResponder(replaceField)
+        } else {
+            field.window?.makeFirstResponder(field)
+            field.selectText(nil)
+        }
+        push(force: true)
+    }
+
+    func close() {
+        let window = editor.window
+        dismiss()
+        window?.makeFirstResponder(editor)
+    }
+
+    /// Ends the search and hides its controls without moving the focus.
+    private func dismiss() {
+        editor.setSearch(nil, scope: nil)
+        pushed = nil
+        field.stringValue = ""
+        setActive(false, replace: false)
+    }
+
+    /// Debug: the strip as it stands — "alpha | 1/2", with what is switched on after it; "off" when it is closed.
+    var summary: String {
+        guard isActive else { return "off" }
+        var parts = [field.stringValue, counter.stringValue]
+        if counter.textColor == .notFound { parts.append("red") }
+        for option in [SearchOption.matchCase, .words, .regex] where options.isSelected(forSegment: option.rawValue) { parts.append("\(option)") }
+        if replaceVisible { parts.append("replace") }
+        return parts.joined(separator: " | ")
+    }
+
+    func toggle(_ option: SearchOption) {
+        option.toggle(in: options)
+        push()
+    }
+
+    var query: String {
+        get { field.stringValue }
+        set { field.stringValue = newValue; push() }
+    }
+
+    // MARK: Searching
+
+    /// Runs the query when it changed and moves to the nearest match unless the selection already is one.
+    private func push(force: Bool = false) {
+        let q = SearchOption.query(field.stringValue, from: options)
+        guard force || q != pushed else { return }
+        pushed = q
+        editor.setSearch(q, scope: nil)
+        if editor.currentMatch == nil { editor.findNext(backwards: false) }
+        updateCounter()
+    }
+
+    private func updateCounter() {
+        let n = editor.matches.count
+        let empty = field.stringValue.isEmpty
+        if empty {
+            counter.stringValue = ""
+        } else if !editor.searchIsValid {
+            counter.stringValue = String(localized: .toolbarBadPattern)
+        } else if editor.searching {
+            counter.stringValue = String(localized: .searchSearching)
+        } else if n == 0 {
+            counter.stringValue = String(localized: .searchResultsEmpty)
+        } else {
+            let total = n >= Searcher.limit ? "\(n)+" : "\(n)"
+            counter.stringValue = editor.currentMatch.map { String(localized: .searchIndex($0 + 1, total)) } ?? String(localized: .searchResults(total))
+        }
+        let failed = !empty && !editor.searching && n == 0
+        counter.textColor = failed ? .notFound : .secondaryLabelColor
+        field.textColor = failed ? .notFound : .labelColor
+        nav.isEnabled = n > 0
+        replaceActions.isEnabled = n > 0
+    }
+
+    @objc private func optionChanged() { push(force: true) }
+
+    @objc private func navigate() { nav.selectedSegment == 0 ? previous() : next() }
+    @objc private func replaceAction() { replaceActions.selectedSegment == 0 ? replaceOne() : replaceAll() }
+
+    @objc private func fieldAction() {
+        push()
+        if NSApp.currentEvent?.type == .keyDown { NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? previous() : next() }
+    }
+
+    func next() { push(); editor.findNext(backwards: false) }
+    func previous() { push(); editor.findNext(backwards: true) }
+    private func replaceOne() { push(); editor.replaceCurrent(with: replaceField.stringValue) }
+    private func replaceAll() { push(); editor.replaceAll(with: replaceField.stringValue) }
+
+    func controlTextDidChange(_ note: Notification) {
+        guard note.object as AnyObject === field else { return }
+        push()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.cancelOperation(_:)) { close(); return true }
+        if control === replaceField && selector == #selector(NSResponder.insertNewline(_:)) { replaceOne(); return true }
+        return false
+    }
+}

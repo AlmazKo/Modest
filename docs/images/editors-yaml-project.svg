@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="254" viewBox="0 0 460 254" role="img">
+<title>Memory after 15 seconds</title><rect width="460" height="254" fill="#f4f7fa"/>
+<g font-family="system-ui,sans-serif" fill="#192f40">
+<text x="16" y="28" font-size="20" font-weight="650">Memory after 15 seconds (MiB)</text>
+<text x="16" y="64" font-size="15" font-weight="650">YAML folder · TextEdit opens the document alone</text>
+<text x="16" y="88" font-size="13" font-weight="400">Modest</text>
+<rect x="116" y="77" width="7.70" height="12" rx="2" fill="#126d60"/>
+<text x="130.6986241820242" y="88" font-size="12" font-weight="400">66.1</text>
+<text x="16" y="113" font-size="13" font-weight="400">TextEdit</text>
+<rect x="116" y="102" width="4.62" height="12" rx="2" fill="#627c92"/>
+<text x="127.61847526996092" y="113" font-size="12" font-weight="400">39.6</text>
+<text x="16" y="138" font-size="13" font-weight="400">Zed</text>
+<rect x="116" y="127" width="15.84" height="12" rx="2" fill="#627c92"/>
+<text x="138.83893449256595" y="138" font-size="12" font-weight="400">135.9</text>
+<text x="16" y="163" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="116" y="152" width="19.76" height="12" rx="2" fill="#627c92"/>
+<text x="142.75700511018104" y="163" font-size="12" font-weight="400">169.5</text>
+<text x="16" y="188" font-size="13" font-weight="400">VS Code</text>
+<rect x="116" y="177" width="138.83" height="12" rx="2" fill="#627c92"/>
+<text x="261.82929220523965" y="188" font-size="12" font-weight="400">1,191.3</text>
+<text x="16" y="213" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="116" y="202" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="375.0" y="213" font-size="12" font-weight="400">2,162.3</text>
+</g></svg>

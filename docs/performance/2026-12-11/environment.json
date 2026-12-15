@@ -1,0 +1,22 @@
+{
+  "system": "Apple M5 Max · 128 GB · macOS 27.2.1 · 26B131 · 1512×982 pt @ 2.0× · Battery Power",
+  "apps": {
+    "Modest": {
+      "version": "0.1 (1)",
+      "sha256": "fa298a863bbcee10064aeca20965fdf960eedf439d1eadc329e9f9074ca085aa"
+    },
+    "Sublime": {
+      "version": "Build 4215 (4215)",
+      "sha256": "1b3821733210d98eca8f46d97d0919d6b05d5d80324854090a095298835bc66a"
+    },
+    "Zed": {
+      "version": "1.32.0 (20261209.153206)",
+      "sha256": "d0efa42d5de5b9e62f34ea74c9179be8264a5239360e02f6b973543e7d77dcc0"
+    },
+    "Editora": {
+      "version": "0.22.0 (0.22.0)",
+      "sha256": "0b54671403625666772b889984643aff2781c118b3394e1be0696c5c921fe5bf"
+    }
+  },
+  "runs": 5
+}

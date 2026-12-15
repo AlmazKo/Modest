@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="866" viewBox="0 0 920 866" role="img">
+<title>Process-tree CPU time</title><rect width="920" height="866" fill="#f4f7fa"/>
+<g font-family="system-ui,sans-serif" fill="#192f40">
+<text x="16" y="28" font-size="20" font-weight="650">Process-tree CPU time (s)</text>
+<text x="16" y="64" font-size="15" font-weight="650">Empty text file</text>
+<text x="16" y="88" font-size="13" font-weight="400">Modest</text>
+<rect x="116" y="77" width="0.46" height="12" rx="2" fill="#126d60"/>
+<text x="123.45889415117969" y="88" font-size="12" font-weight="400">0.25</text>
+<text x="16" y="113" font-size="13" font-weight="400">TextEdit</text>
+<rect x="116" y="102" width="0.56" height="12" rx="2" fill="#627c92"/>
+<text x="123.55683993838801" y="113" font-size="12" font-weight="400">0.31</text>
+<text x="16" y="138" font-size="13" font-weight="400">Zed</text>
+<rect x="116" y="127" width="1.45" height="12" rx="2" fill="#627c92"/>
+<text x="124.45467632113089" y="138" font-size="12" font-weight="400">0.80</text>
+<text x="16" y="163" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="116" y="152" width="2.31" height="12" rx="2" fill="#627c92"/>
+<text x="125.30898124289232" y="163" font-size="12" font-weight="400">1.27</text>
+<text x="16" y="188" font-size="13" font-weight="400">VS Code</text>
+<rect x="116" y="177" width="13.90" height="12" rx="2" fill="#627c92"/>
+<text x="136.8956051074611" y="188" font-size="12" font-weight="400">7.66</text>
+<text x="16" y="213" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="116" y="202" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="375.0" y="213" font-size="12" font-weight="400">138.93</text>
+<text x="476" y="64" font-size="15" font-weight="650">YAML · 10 lines</text>
+<text x="476" y="88" font-size="13" font-weight="400">Modest</text>
+<rect x="576" y="77" width="0.42" height="12" rx="2" fill="#126d60"/>
+<text x="583.4188561358538" y="88" font-size="12" font-weight="400">0.25</text>
+<text x="476" y="113" font-size="13" font-weight="400">TextEdit</text>
+<rect x="576" y="102" width="0.44" height="12" rx="2" fill="#627c92"/>
+<text x="583.4390419737264" y="113" font-size="12" font-weight="400">0.26</text>
+<text x="476" y="138" font-size="13" font-weight="400">Zed</text>
+<rect x="576" y="127" width="2.33" height="12" rx="2" fill="#627c92"/>
+<text x="585.326417814803" y="138" font-size="12" font-weight="400">1.38</text>
+<text x="476" y="163" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="576" y="152" width="2.33" height="12" rx="2" fill="#627c92"/>
+<text x="585.3314642742711" y="163" font-size="12" font-weight="400">1.39</text>
+<text x="476" y="188" font-size="13" font-weight="400">VS Code</text>
+<rect x="576" y="177" width="18.76" height="12" rx="2" fill="#627c92"/>
+<text x="601.7593719961551" y="188" font-size="12" font-weight="400">11.15</text>
+<text x="476" y="213" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="576" y="202" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="835.0" y="213" font-size="12" font-weight="400">149.81</text>
+<text x="16" y="268" font-size="15" font-weight="650">Text · 1,599 B</text>
+<text x="16" y="292" font-size="13" font-weight="400">Modest</text>
+<rect x="116" y="281" width="0.48" height="12" rx="2" fill="#126d60"/>
+<text x="123.477587343441" y="292" font-size="12" font-weight="400">0.18</text>
+<text x="16" y="317" font-size="13" font-weight="400">TextEdit</text>
+<rect x="116" y="306" width="0.54" height="12" rx="2" fill="#627c92"/>
+<text x="123.54247692814766" y="317" font-size="12" font-weight="400">0.21</text>
+<text x="16" y="342" font-size="13" font-weight="400">Zed</text>
+<rect x="116" y="331" width="1.18" height="12" rx="2" fill="#627c92"/>
+<text x="124.17579927488464" y="342" font-size="12" font-weight="400">0.45</text>
+<text x="16" y="367" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="116" y="356" width="2.17" height="12" rx="2" fill="#627c92"/>
+<text x="125.16731212920237" y="367" font-size="12" font-weight="400">0.83</text>
+<text x="16" y="392" font-size="13" font-weight="400">VS Code</text>
+<rect x="116" y="381" width="14.88" height="12" rx="2" fill="#627c92"/>
+<text x="137.8778839815425" y="392" font-size="12" font-weight="400">5.73</text>
+<text x="16" y="417" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="116" y="406" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="375.0" y="417" font-size="12" font-weight="400">97.09</text>
+<text x="476" y="268" font-size="15" font-weight="650">JSON · 935 B</text>
+<text x="476" y="292" font-size="13" font-weight="400">Modest</text>
+<rect x="576" y="281" width="0.46" height="12" rx="2" fill="#126d60"/>
+<text x="583.4641596316194" y="292" font-size="12" font-weight="400">0.17</text>
+<text x="476" y="317" font-size="13" font-weight="400">TextEdit</text>
+<rect x="576" y="306" width="0.60" height="12" rx="2" fill="#627c92"/>
+<text x="583.5967766692248" y="317" font-size="12" font-weight="400">0.22</text>
+<text x="476" y="342" font-size="13" font-weight="400">Zed</text>
+<rect x="576" y="331" width="3.04" height="12" rx="2" fill="#627c92"/>
+<text x="586.0363775901765" y="342" font-size="12" font-weight="400">1.10</text>
+<text x="476" y="367" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="576" y="356" width="2.40" height="12" rx="2" fill="#627c92"/>
+<text x="585.3953952417498" y="367" font-size="12" font-weight="400">0.87</text>
+<text x="476" y="392" font-size="13" font-weight="400">VS Code</text>
+<rect x="576" y="381" width="16.38" height="12" rx="2" fill="#627c92"/>
+<text x="599.3754412893323" y="392" font-size="12" font-weight="400">5.93</text>
+<text x="476" y="417" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="576" y="406" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="835.0" y="417" font-size="12" font-weight="400">91.21</text>
+<text x="16" y="472" font-size="15" font-weight="650">Markdown · 710 lines</text>
+<text x="16" y="496" font-size="13" font-weight="400">Modest</text>
+<rect x="116" y="485" width="0.46" height="12" rx="2" fill="#126d60"/>
+<text x="123.4567710229341" y="496" font-size="12" font-weight="400">0.24</text>
+<text x="16" y="521" font-size="13" font-weight="400">TextEdit</text>
+<rect x="116" y="510" width="0.42" height="12" rx="2" fill="#627c92"/>
+<text x="123.42045868219876" y="521" font-size="12" font-weight="400">0.22</text>
+<text x="16" y="546" font-size="13" font-weight="400">Zed</text>
+<rect x="116" y="535" width="1.40" height="12" rx="2" fill="#627c92"/>
+<text x="124.40089188205314" y="546" font-size="12" font-weight="400">0.73</text>
+<text x="16" y="571" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="116" y="560" width="2.11" height="12" rx="2" fill="#627c92"/>
+<text x="125.11376046596287" y="571" font-size="12" font-weight="400">1.11</text>
+<text x="16" y="596" font-size="13" font-weight="400">VS Code</text>
+<rect x="116" y="585" width="14.73" height="12" rx="2" fill="#627c92"/>
+<text x="137.72752093192574" y="596" font-size="12" font-weight="400">7.71</text>
+<text x="16" y="621" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="116" y="610" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="375.0" y="621" font-size="12" font-weight="400">131.86</text>
+<text x="476" y="472" font-size="15" font-weight="650">Mixed Markdown · 132 B</text>
+<text x="476" y="496" font-size="13" font-weight="400">Modest</text>
+<rect x="576" y="485" width="0.76" height="12" rx="2" fill="#126d60"/>
+<text x="583.7599409097855" y="496" font-size="12" font-weight="400">0.30</text>
+<text x="476" y="521" font-size="13" font-weight="400">TextEdit</text>
+<rect x="576" y="510" width="0.52" height="12" rx="2" fill="#627c92"/>
+<text x="583.5237430594468" y="521" font-size="12" font-weight="400">0.20</text>
+<text x="476" y="546" font-size="13" font-weight="400">Zed</text>
+<rect x="576" y="535" width="2.67" height="12" rx="2" fill="#627c92"/>
+<text x="585.6674952880647" y="546" font-size="12" font-weight="400">1.04</text>
+<text x="476" y="571" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="576" y="560" width="2.75" height="12" rx="2" fill="#627c92"/>
+<text x="585.7470836941573" y="571" font-size="12" font-weight="400">1.07</text>
+<text x="476" y="596" font-size="13" font-weight="400">VS Code</text>
+<rect x="576" y="585" width="17.28" height="12" rx="2" fill="#627c92"/>
+<text x="600.2758188579288" y="596" font-size="12" font-weight="400">6.73</text>
+<text x="476" y="621" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="576" y="610" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="835.0" y="621" font-size="12" font-weight="400">98.16</text>
+<text x="16" y="676" font-size="15" font-weight="650">SQLite C · 9.3 MB</text>
+<text x="16" y="700" font-size="13" font-weight="400">Modest</text>
+<rect x="116" y="689" width="1.73" height="12" rx="2" fill="#126d60"/>
+<text x="124.72910931294975" y="700" font-size="12" font-weight="400">1.15</text>
+<text x="16" y="725" font-size="13" font-weight="400">TextEdit</text>
+<rect x="116" y="714" width="0.50" height="12" rx="2" fill="#627c92"/>
+<text x="123.49962079364606" y="725" font-size="12" font-weight="400">0.33</text>
+<text x="16" y="750" font-size="13" font-weight="400">Zed</text>
+<rect x="116" y="739" width="4.32" height="12" rx="2" fill="#627c92"/>
+<text x="127.31901107760294" y="750" font-size="12" font-weight="400">2.87</text>
+<text x="16" y="775" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="116" y="764" width="2.96" height="12" rx="2" fill="#627c92"/>
+<text x="125.9555880684363" y="775" font-size="12" font-weight="400">1.96</text>
+<text x="16" y="800" font-size="13" font-weight="400">VS Code</text>
+<rect x="116" y="789" width="20.14" height="12" rx="2" fill="#627c92"/>
+<text x="143.13832970051655" y="800" font-size="12" font-weight="400">13.38</text>
+<text x="16" y="825" font-size="13" font-weight="400">IntelliJ IDEA*</text>
+<rect x="116" y="814" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="375.0" y="825" font-size="12" font-weight="400">167.46</text>
+<text x="476" y="676" font-size="15" font-weight="650">XML · 100 MB</text>
+<text x="476" y="700" font-size="13" font-weight="400">Modest</text>
+<rect x="576" y="689" width="0.92" height="12" rx="2" fill="#126d60"/>
+<text x="583.9192587043611" y="700" font-size="12" font-weight="400">0.45</text>
+<text x="476" y="725" font-size="13" font-weight="400">TextEdit</text>
+<rect x="576" y="714" width="1.22" height="12" rx="2" fill="#627c92"/>
+<text x="584.2249943002313" y="725" font-size="12" font-weight="400">0.60</text>
+<text x="476" y="750" font-size="13" font-weight="400">Zed</text>
+<rect x="576" y="739" width="8.86" height="12" rx="2" fill="#627c92"/>
+<text x="591.8642803634824" y="750" font-size="12" font-weight="400">4.32</text>
+<text x="476" y="775" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="576" y="764" width="5.44" height="12" rx="2" fill="#627c92"/>
+<text x="588.4375793896362" y="775" font-size="12" font-weight="400">2.65</text>
+<text x="476" y="800" font-size="13" font-weight="400">VS Code</text>
+<rect x="576" y="789" width="17.16" height="12" rx="2" fill="#627c92"/>
+<text x="600.1622317037423" y="800" font-size="12" font-weight="400">8.36</text>
+<text x="476" y="825" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="576" y="814" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="835.0" y="825" font-size="12" font-weight="400">122.81</text>
+</g></svg>

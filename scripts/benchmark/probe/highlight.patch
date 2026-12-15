@@ -1,0 +1,36 @@
+--- a/Sources/Syntax.swift
++++ b/Sources/Syntax.swift
+@@ -77,6 +77,7 @@
+         var end: Int { first + lines.count }
+     }
+     private var blocks = [Block]()
++    var painted = Set<Int>()
+     private var compiling = Set<CodeLanguage>()
+     /// HTML: what is inside a <script> or a <style> has a syntax tree of its own, over a copy of just that
+     /// text. They are found again whenever the file's tree changes; a tree whose text has not changed is kept.
+@@ -179,6 +180,7 @@
+         if kinds.count < max(n, 1) { kinds = [UInt8](repeating: 0, count: max(n * 2, 256)) }
+         if let tree {
+             if let k = tree.kinds(line, lines), k.count == n {
++                if k.contains(where: { $0 != 0 }) { painted.insert(-1) }
+                 kinds.replaceSubrange(0..<n, with: k)
+             } else {
+                 kinds.withUnsafeMutableBufferPointer { $0.baseAddress!.update(repeating: 0, count: n) }
+@@ -207,6 +209,7 @@
+             block = states[line] == 1 || s == 1
+             backed = states[line] == 1 && s == 1   // the code itself: the fences around it get no background, as in IDEA
+             if block, let b = self.block(line, lines), let k = b.tree?.kinds(line - b.first, b.lines), k.count == n {
++                painted.insert(line)
+                 for j in 0..<n { kp[j] = k[j] }
+             }
+             guard !block, lines[line].contains(124) else { return }
+--- a/Sources/EditorView.swift
++++ b/Sources/EditorView.swift
+@@ -656,2 +656,3 @@
+         rpd.colorAttachments[0].clearColor = clearColor
++        highlighter.painted.removeAll()
+         let cb = render(rpd, onScreen: true)
+@@ -661,2 +662,3 @@
+         drawable.present()
++        if highlighter.painted.contains(-1) || highlighter.painted.isSuperset(of: [3, 7, 11, 15]) { CATransaction.flush(); Trace.mark("fully highlighted"); exit(0) }
+     }

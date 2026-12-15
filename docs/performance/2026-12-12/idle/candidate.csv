@@ -1,0 +1,2 @@
+scenario,state,active,hidden,seconds,cpu_percent,interrupt_wakeups_s,switches_s,min_threads,max_threads,running_samples,footprint_MiB,frames,disk_read_B,disk_write_B
+one,foreground,1,0,6.00,0.1242,3.00,11.82,7,11,0,93.63,0,0,0

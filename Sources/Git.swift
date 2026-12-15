@@ -1,0 +1,244 @@
+import Foundation
+
+/// Git through its command-line tool, always on `queue` and never on the main thread: what a file is in
+/// HEAD, which files of the work tree changed, the branch. Without git installed everything is nil.
+enum Git {
+    static let queue = DispatchQueue(label: "modest.git", qos: .utility)
+
+    /// The real binary: /usr/bin/git is a shim that offers to install the developer tools when they are missing.
+    private static let tool: String? = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git",
+                                        "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    /// What changed in a work tree, by absolute path.
+    struct Status {
+        var files = [String: Character]()     // M modified, A added, ? untracked, R renamed, D deleted, U unmerged
+        var changedFolders = [String: Character]()   // every folder with a change somewhere below it: A all of it new, M else
+        var untrackedFolders = [String]()     // new folders, reported whole: all in them is new
+        var ignored = Set<String>()           // what .gitignore and the like leave out: files, and folders whole
+
+        /// Left out of the repository by an ignore rule — itself, or a folder it is in.
+        func isIgnored(_ path: String) -> Bool {
+            if ignored.isEmpty { return false }
+            var p = path
+            while p.count > 1 {
+                if ignored.contains(p) { return true }
+                p = (p as NSString).deletingLastPathComponent
+            }
+            return false
+        }
+
+        /// The file's mark, if it has one.
+        func mark(of path: String) -> Character? {
+            if let m = files[path] { return m }
+            return untrackedFolders.contains(where: { path.hasPrefix($0 + "/") }) ? "?" : nil
+        }
+
+        /// What the tree lists when it shows changes only: a changed file, or a folder with a change below it.
+        /// A folder that only lost files has nothing to show, and is not one.
+        func touches(_ path: String) -> Bool {
+            if isIgnored(path) { return false }
+            if mark(of: path) != nil { return true }
+            guard folderMark(of: path) != nil else { return false }
+            let below = path + "/"
+            return files.contains { $0.value != "D" && $0.key.hasPrefix(below) }
+                || untrackedFolders.contains { $0 == path || $0.hasPrefix(below) || path.hasPrefix($0 + "/") }
+        }
+
+        func hasChanges(folder path: String) -> Bool { folderMark(of: path) != nil }
+
+        /// What changed below a folder, as its name is coloured (IDEA's directories with changed descendants): A when
+        /// all of it is new — a new folder, or new files only — M when anything was modified, renamed or deleted.
+        func folderMark(of path: String) -> Character? {
+            if let m = changedFolders[path] { return m }
+            return untrackedFolders.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) ? "A" : nil
+        }
+    }
+
+    /// The work tree `url` is in: the nearest folder upwards that has a .git.
+    static func root(of url: URL) -> URL? {
+        var dir = url.resolvingSymlinksInPath()
+        while dir.path != "/" {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) { return dir }
+            dir.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    private static func run(_ args: [String], in root: URL) -> Data? {
+        guard let tool else { return nil }
+        Trace.mark("git " + args.prefix(2).joined(separator: " "))
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = ["-C", root.path, "--no-optional-locks"] + args   // no locks: only looking
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? data : nil
+    }
+
+    private static func relative(_ file: URL, to root: URL) -> String? {
+        let path = file.resolvingSymlinksInPath().path, base = root.path + "/"
+        return path.hasPrefix(base) ? String(path.dropFirst(base.count)) : nil
+    }
+
+    /// Every file git would track here — tracked ones and new ones it does not ignore; nil outside a work tree.
+    static func files(root: URL) -> [String]? {
+        run(["ls-files", "-z", "-co", "--deduplicate", "--exclude-standard"], in: root).map { $0.split(separator: 0).map { String(decoding: $0, as: UTF8.self) } }
+    }
+
+    /// Tracked files deleted from the work tree: `files` still lists them.
+    static func deletedFiles(root: URL) -> [String]? {
+        run(["ls-files", "-z", "-d", "--deduplicate"], in: root).map { $0.split(separator: 0).map { String(decoding: $0, as: UTF8.self) } }
+    }
+
+    /// The file as committed; nil when it is not in HEAD (new, ignored, outside the tree).
+    static func head(of file: URL, root: URL) -> Data? {
+        relative(file, to: root).flatMap { run(["show", "HEAD:" + $0], in: root) }
+    }
+
+    static func status(root: URL) -> Status? {
+        // "matching": an ignored folder is named and not walked. Plain --ignored goes through all of node_modules
+        // to see whether the folders in it are ignored whole — seconds, with every other question to git waiting behind it.
+        guard let data = run(["status", "--porcelain=v1", "-z", "--ignored=matching"], in: root) else { return nil }
+        var status = Status()
+        var entries = data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }[...]
+        while let entry = entries.popFirst() {
+            guard entry.count > 3 else { continue }
+            let code = entry.prefix(2), name = String(entry.dropFirst(3))
+            if code.contains("R") || code.contains("C") { entries = entries.dropFirst() }   // followed by the old name
+            let path = root.path + "/" + (name.hasSuffix("/") ? String(name.dropLast()) : name)
+            if code == "!!" { status.ignored.insert(path); continue }   // not a change: it only reads paler in the tree
+            let unmerged = code.contains("U") || code == "AA" || code == "DD"
+            if name.hasSuffix("/") {
+                status.untrackedFolders.append(path)
+            } else {
+                status.files[path] = code == "??" ? "?" : unmerged ? "U" : code.contains("A") ? "A" : code.contains("R") ? "R"
+                    : code.contains("D") ? "D" : "M"
+            }
+            // Up to the root, until a folder already says as much (an M above an M, an A or M above an A).
+            let kind: Character = name.hasSuffix("/") || code == "??" || (code.contains("A") && !unmerged && !code.contains("D")) ? "A" : "M"
+            var folder = (path as NSString).deletingLastPathComponent
+            while folder.count >= root.path.count {
+                let was = status.changedFolders[folder]
+                if was == "M" || was == kind { break }
+                status.changedFolders[folder] = kind
+                folder = (folder as NSString).deletingLastPathComponent
+            }
+        }
+        return status
+    }
+
+    /// The branch checked out, or a short hash when HEAD is detached.
+    static func branch(root: URL) -> String? {
+        var git = root.appendingPathComponent(".git")
+        // In a linked work tree .git is a file naming the real directory.
+        if let pointer = try? String(contentsOf: git, encoding: .utf8), pointer.hasPrefix("gitdir:") {
+            let path = pointer.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
+            git = URL(fileURLWithPath: path, relativeTo: root)
+        }
+        guard let head = try? String(contentsOf: git.appendingPathComponent("HEAD"), encoding: .utf8) else { return nil }
+        let text = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        let branchPrefix = "ref: refs/heads/"
+        let abbreviatedHashLength = 7
+        return text.hasPrefix(branchPrefix) ? String(text.dropFirst(branchPrefix.count)) : String(text.prefix(abbreviatedHashLength))
+    }
+}
+
+/// Which lines of `new` differ from `old`, as the gutter shows it.
+enum LineDiff {
+    /// Per line of `new`: 0 same, 1 modified, 2 added, plus these flags where lines of `old` are gone.
+    static let deletedAbove: UInt8 = 4, deletedBelow: UInt8 = 8
+    static let kind: UInt8 = 3
+
+    /// Lines old.lowerBound..<old.upperBound of the old text became new.lowerBound..<new.upperBound of the new.
+    struct Hunk { var old: Range<Int>, new: Range<Int> }
+
+    static func marks(old: TextLines, new: TextLines) -> [UInt8] {
+        var marks = [UInt8](repeating: 0, count: new.count)
+        for h in hunks(old: old, new: new) {
+            if !h.new.isEmpty {
+                for line in h.new { marks[line] = h.old.isEmpty ? 2 : 1 }
+            } else if h.new.lowerBound < new.count {
+                marks[h.new.lowerBound] |= deletedAbove
+            } else if !new.isEmpty {
+                marks[new.count - 1] |= deletedBelow
+            }
+        }
+        return marks
+    }
+
+    /// Where a line of the old text is in the new one: itself moved along, or where its hunk begins.
+    static func follow(_ line: Int, _ hunks: [Hunk]) -> Int {
+        var shift = 0
+        for h in hunks {
+            if line < h.old.lowerBound { break }
+            if line < h.old.upperBound { return h.new.lowerBound }
+            shift = h.new.upperBound - h.old.upperBound
+        }
+        return line + shift
+    }
+
+    static func hunks(old: TextLines, new: TextLines) -> [Hunk] {
+        var hunks = [Hunk]()
+        let shorter = min(old.count, new.count)
+        var p = 0, s = 0
+        while p < shorter && old[p] == new[p] { p += 1 }
+        while s < shorter - p && old[old.count - 1 - s] == new[new.count - 1 - s] { s += 1 }
+        // What is left between the common ends, each distinct line as a number.
+        var ids = [[UInt16]: Int32]()
+        func number(_ l: [UInt16]) -> Int32 {
+            if let id = ids[l] { return id }
+            ids[l] = Int32(ids.count)
+            return Int32(ids.count - 1)
+        }
+        let a = old[p..<(old.count - s)].map(number), b = new[p..<(new.count - s)].map(number)
+        let (keepA, keepB) = common(a, b)
+        var i = 0, j = 0
+        while i < a.count || j < b.count {
+            if i < a.count, j < b.count, keepA[i], keepB[j] { i += 1; j += 1; continue }
+            let fromA = i, fromB = j
+            while i < a.count && !keepA[i] { i += 1 }
+            while j < b.count && !keepB[j] { j += 1 }
+            hunks.append(Hunk(old: (p + fromA)..<(p + i), new: (p + fromB)..<(p + j)))
+        }
+        return hunks
+    }
+
+    /// Myers' diff: which elements of a and of b belong to a longest common subsequence. Past `limit`
+    /// differences it gives up and calls everything different — a rewritten file needs no finer answer.
+    private static func common(_ a: [Int32], _ b: [Int32], limit: Int = 1500) -> ([Bool], [Bool]) {
+        let n = a.count, m = b.count
+        var keepA = [Bool](repeating: false, count: n), keepB = [Bool](repeating: false, count: m)
+        guard n > 0, m > 0 else { return (keepA, keepB) }
+        let maxD = min(n + m, limit), offset = maxD + 1
+        var v = [Int32](repeating: 0, count: 2 * maxD + 3)
+        var trace = [[Int32]]()   // v as each round found it, k from -d-1 to d+1
+        for d in 0...maxD {
+            trace.append(Array(v[(offset - d - 1)...(offset + d + 1)]))
+            for k in stride(from: -d, through: d, by: 2) {
+                var x = k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1]) ? Int(v[offset + k + 1]) : Int(v[offset + k - 1]) + 1
+                var y = x - k
+                while x < n && y < m && a[x] == b[y] { x += 1; y += 1 }
+                v[offset + k] = Int32(x)
+                guard x >= n && y >= m else { continue }
+                // Walk the rounds back; every diagonal step is a line both sides share.
+                var bx = n, by = m
+                for d in stride(from: d, to: 0, by: -1) {
+                    let prev = trace[d], k = bx - by
+                    func at(_ k: Int) -> Int { Int(prev[k + d + 1]) }
+                    let from = k == -d || (k != d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1
+                    let px = at(from), py = px - from
+                    while bx > px && by > py { bx -= 1; by -= 1; keepA[bx] = true; keepB[by] = true }
+                    bx = px; by = py
+                }
+                while bx > 0 && by > 0 { bx -= 1; by -= 1; keepA[bx] = true; keepB[by] = true }
+                return (keepA, keepB)
+            }
+        }
+        return (keepA, keepB)
+    }
+}

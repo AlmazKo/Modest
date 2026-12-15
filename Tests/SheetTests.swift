@@ -1,0 +1,493 @@
+import XCTest
+@testable import Modest
+
+/// A CSV file as a table: what the cursor, the choice and every change of a cell, a row or a column do to the
+/// table and — what matters — to the text of the file under it.
+@MainActor
+final class SheetTests: XCTestCase {
+    private let trails = "id,name,km,notes\n1,Eagle Ridge,12.4,\"Steep, exposed\"\n2,Lakeside Loop,5.1,Good for kids\n3,Granite Pass,28.75,\n4,Mossy Creek,8,\"say \"\"hi\"\"\"\n"
+
+    private func sheet(_ text: String? = nil, separator: UInt16 = 44) -> Sheet {
+        let editor = EditorView()
+        editor.setFrameSize(NSSize(width: 720, height: 480))
+        editor.load(TextBuffer(string: text ?? trails), language: .plain)
+        let sheet = Sheet(editor: editor, separator: separator)
+        sheet.canvas.setFrameSize(NSSize(width: 720, height: 480))
+        return sheet
+    }
+
+    private func text(_ sheet: Sheet) -> String { String(decoding: sheet.editor.buffer.data(), as: UTF8.self) }
+    private func lines(_ sheet: Sheet) -> [String] { text(sheet).split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }
+    private func column(_ sheet: Sheet, _ k: Int) -> [String] { (0..<sheet.order.count).map { sheet.values(row: $0)[k] } }
+    private func cell(_ row: Int, _ column: Int) -> Sheet.Cell { Sheet.Cell(row: row, column: column) }
+
+    // MARK: Reading the text
+
+    func testSeparatorIsTheFileKindsOrTheFirstLinesMostFrequent() {
+        func separator(_ name: String, _ line: String) -> UInt16? { Delimited.separator(for: URL(fileURLWithPath: "/tmp/" + name), first: Array(line.utf16)) }
+        XCTAssertEqual(separator("a.tsv", "a,b"), 9)
+        XCTAssertEqual(separator("a.csv", "a,b,c"), 44)
+        XCTAssertEqual(separator("a.csv", "a;b;c,d"), 59)
+        XCTAssertEqual(separator("a.csv", "a\tb\tc"), 9)
+        XCTAssertEqual(separator("a.csv", "alone"), 44)
+        XCTAssertNil(separator("a.txt", "a,b"))
+    }
+
+    func testCellsAreSplitOutsideQuotesAndReadWithoutThem() {
+        let line = Array("1,\"a, b\",\"say \"\"hi\"\"\",".utf16)
+        let cells = Delimited.split(line, 44)
+        XCTAssertEqual(cells.map { Delimited.read(line[$0]) }, ["1", "a, b", "say \"hi\"", ""])
+    }
+
+    func testValuesAreQuotedOnlyWhenTheyMustBe() {
+        XCTAssertEqual(Delimited.written("plain", 44), "plain")
+        XCTAssertEqual(Delimited.written("a, b", 44), "\"a, b\"")
+        XCTAssertEqual(Delimited.written("a, b", 9), "a, b")
+        XCTAssertEqual(Delimited.written("say \"hi\"", 44), "\"say \"\"hi\"\"\"")
+        XCTAssertEqual(Delimited.written(" padded", 44), "\" padded\"")
+        XCTAssertEqual(Delimited.written("two\nlines", 44), "two lines")
+    }
+
+    func testAPlaceInTheWrittenCellMapsToItsPlaceAsRead() {
+        let plain = Array("Olympic".utf16)[...]
+        XCTAssertEqual(Delimited.shown(plain, 3), 3)
+        let quoted = Array("\"say \"\"hi\"\" now\"".utf16)[...]   // reads: say "hi" now
+        XCTAssertEqual(Delimited.shown(quoted, 1), 0)    // just inside the opening quote
+        XCTAssertEqual(Delimited.shown(quoted, 5), 4)    // before the doubled quote
+        XCTAssertEqual(Delimited.shown(quoted, 7), 5)    // after it: one character as read
+        XCTAssertEqual(Delimited.shown(quoted, quoted.count), 12)
+    }
+
+    func testTheFirstLineNamesTheColumnsAndTheRestAreRows() {
+        let s = sheet()
+        XCTAssertEqual(s.titles, ["id", "name", "km", "notes"])
+        XCTAssertEqual(s.order, [1, 2, 3, 4])   // (the empty line a final newline leaves is no row)
+        XCTAssertEqual(s.values(row: 0), ["1", "Eagle Ridge", "12.4", "Steep, exposed"])
+        XCTAssertEqual(s.value(line: 4, column: 3), "say \"hi\"")
+        XCTAssertEqual(s.value(line: 3, column: 9), "")
+    }
+
+    func testWithoutAHeaderTheFirstLineIsARowAndColumnsAreNumbered() {
+        let s = sheet()
+        s.setHeader(false)
+        XCTAssertEqual(s.titles, ["C1", "C2", "C3", "C4"])
+        XCTAssertEqual(s.order, [0, 1, 2, 3, 4])
+        s.setHeader(true)
+        XCTAssertEqual(s.titles.first, "id")
+        XCTAssertEqual(s.order.count, 4)
+    }
+
+    // MARK: The cursor and the choice
+
+    func testTheCursorMovesAndStopsAtTheEdges() {
+        let s = sheet()
+        s.move(rows: 1, columns: 2)
+        XCTAssertEqual(s.head, cell(1, 2))
+        s.move(rows: -5, columns: -5)
+        XCTAssertEqual(s.head, cell(0, 0))
+        s.move(rows: 99, columns: 99)
+        XCTAssertEqual(s.head, cell(3, 3))
+        XCTAssertEqual(s.anchor, s.head)
+    }
+
+    func testExtendingKeepsWhereTheChoiceBegan() {
+        let s = sheet()
+        s.select(cell(2, 2))
+        s.select(cell(0, 1), extending: true)
+        XCTAssertEqual(s.anchor, cell(2, 2))
+        XCTAssertEqual(s.chosen.rows, 0...2)
+        XCTAssertEqual(s.chosen.columns, 1...2)
+        XCTAssertEqual(s.chosenText, "Eagle Ridge\t12.4\nLakeside Loop\t5.1\nGranite Pass\t28.75")
+        s.select(cell(1, 1))
+        XCTAssertEqual(s.anchor, s.head)
+    }
+
+    func testRowsAndColumnsAreChosenWhole() {
+        let s = sheet()
+        s.selectRows(1...2)
+        XCTAssertEqual(s.chosen.rows, 1...2)
+        XCTAssertEqual(s.chosen.columns, 0...3)
+        XCTAssertTrue(s.rowsChosen)
+        s.selectColumn(2)
+        XCTAssertEqual(s.chosen.rows, 0...3)
+        XCTAssertEqual(s.chosen.columns, 2...2)
+        XCTAssertFalse(s.rowsChosen)
+    }
+
+    func testTheStatusSaysTheLineTheChoiceAndTheSumOfNumbers() {
+        let s = sheet()
+        s.select(cell(1, 1))
+        XCTAssertEqual(s.positionStatus, "3:2")   // the row's line in the file, the column
+        s.select(cell(0, 2))
+        s.select(cell(3, 2), extending: true)
+        XCTAssertTrue(s.positionStatus.hasPrefix("5:3 (4 × 1 cells)"), s.positionStatus)
+        XCTAssertTrue(s.positionStatus.contains("Sum 54.25"), s.positionStatus)
+        XCTAssertTrue(s.positionStatus.contains("Avg 13.5625"), s.positionStatus)
+        s.select(cell(0, 1))
+        s.select(cell(1, 2), extending: true)   // names among the numbers: nothing to add up
+        XCTAssertFalse(s.positionStatus.contains("Sum"), s.positionStatus)
+    }
+
+    func testTheEditorsCaretLeadsTheCursorToItsCell() {
+        let s = sheet()
+        s.follow(Pos(2, 4))    // in "Lakeside Loop"
+        XCTAssertEqual(s.head, cell(1, 1))
+        s.follow(Pos(1, 20))   // inside the quoted cell, past its comma
+        XCTAssertEqual(s.head, cell(0, 3))
+        s.follow(Pos(0, 0))    // the header is no row
+        XCTAssertEqual(s.head, cell(0, 3))
+    }
+
+    // MARK: Cells
+
+    func testACellChangedIsThatPieceOfItsLineChanged() {
+        let s = sheet()
+        s.set(row: 1, column: 1, to: "Lake, the loop")
+        XCTAssertEqual(lines(s)[2], "2,\"Lake, the loop\",5.1,Good for kids")
+        s.set(row: 1, column: 1, to: "Lake")
+        XCTAssertEqual(lines(s)[2], "2,Lake,5.1,Good for kids")
+        XCTAssertEqual(lines(s)[1], "1,Eagle Ridge,12.4,\"Steep, exposed\"")
+        XCTAssertTrue(s.editor.isDirty)
+    }
+
+    func testAShortRowGetsTheSeparatorsUpToTheCell() {
+        let s = sheet("a,b,c\n1\n")
+        s.set(row: 0, column: 2, to: "x")
+        XCTAssertEqual(text(s), "a,b,c\n1,,x\n")
+    }
+
+    func testUndoTakesACellBackAndRedoPutsItAgain() {
+        let s = sheet()
+        s.set(row: 0, column: 2, to: "99")
+        s.step(back: true)
+        XCTAssertEqual(text(s), trails)
+        s.step(back: false)
+        XCTAssertEqual(s.values(row: 0)[2], "99")
+    }
+
+    func testDeleteEmptiesTheChosenCellsAndKeepsTheRows() {
+        let s = sheet()
+        s.select(cell(0, 1))
+        s.select(cell(1, 2), extending: true)
+        s.clear()
+        XCTAssertEqual(lines(s)[1], "1,,,\"Steep, exposed\"")
+        XCTAssertEqual(lines(s)[2], "2,,,Good for kids")
+        XCTAssertEqual(s.order.count, 4)
+    }
+
+    func testPasteFillsFromTheCursorAndDropsWhatFallsOutside() {
+        let s = sheet()
+        s.select(cell(2, 2))
+        s.paste("1\tone\ttoo far\n2\ttwo\n3\tpast the last row\n4\tand this")
+        XCTAssertEqual(lines(s)[3], "3,Granite Pass,1,one")
+        XCTAssertEqual(lines(s)[4], "4,Mossy Creek,2,two")
+        XCTAssertEqual(s.order.count, 4)
+    }
+
+    // MARK: Rows
+
+    func testARowIsAddedBelowOrAboveTheCursors() {
+        let s = sheet()
+        s.select(cell(1, 2))
+        s.add(below: true)
+        XCTAssertEqual(lines(s)[3], ",,,")
+        XCTAssertEqual(s.head, cell(2, 2))
+        s.add(below: false)
+        XCTAssertEqual(Array(lines(s)[3...4]), [",,,", ",,,"])
+        XCTAssertEqual(s.head, cell(2, 2))
+        XCTAssertEqual(s.order.count, 6)
+    }
+
+    func testARowIsAddedToATableOfTheHeaderOnly() {
+        let s = sheet("a,b\n")
+        XCTAssertTrue(s.order.isEmpty)
+        s.add(below: true)
+        XCTAssertEqual(text(s), "a,b\n,\n")
+        XCTAssertEqual(s.order, [1])
+    }
+
+    func testRowsAreDeletedWithTheirLines() {
+        let s = sheet()
+        s.delete(rows: IndexSet([0, 2]))
+        XCTAssertEqual(column(s, 0), ["2", "4"])
+        XCTAssertEqual(text(s), "id,name,km,notes\n2,Lakeside Loop,5.1,Good for kids\n4,Mossy Creek,8,\"say \"\"hi\"\"\"\n")
+    }
+
+    func testTheLastLineOfAFileWithoutAFinalNewlineIsDeleted() {
+        let s = sheet("a,b\n1,2\n3,4")
+        s.delete(rows: IndexSet(integer: 1))
+        XCTAssertEqual(text(s), "a,b\n1,2")
+    }
+
+    func testDuplicatePutsACopyUnderEachChosenRow() {
+        let s = sheet()
+        s.select(cell(1, 1))
+        s.duplicate()
+        XCTAssertEqual(column(s, 0), ["1", "2", "2", "3", "4"])
+        XCTAssertEqual(s.head, cell(2, 1))
+        s.selectRows(0...1)
+        s.duplicate()
+        XCTAssertEqual(column(s, 0), ["1", "1", "2", "2", "2", "3", "4"])
+    }
+
+    func testRowsMoveInTheFileAndStopAtTheHeaderAndTheEnd() {
+        let s = sheet()
+        s.select(cell(1, 0))
+        s.moveRows(-1)
+        XCTAssertEqual(column(s, 0), ["2", "1", "3", "4"])
+        XCTAssertEqual(s.head, cell(0, 0))
+        s.moveRows(-1)   // the header is above: nowhere to go
+        XCTAssertEqual(column(s, 0), ["2", "1", "3", "4"])
+        s.selectRows(2...3)
+        s.moveRows(1)    // the end is below
+        XCTAssertEqual(column(s, 0), ["2", "1", "3", "4"])
+        s.moveRows(-1)
+        XCTAssertEqual(column(s, 0), ["2", "3", "4", "1"])
+        XCTAssertEqual(s.chosen.rows, 1...2)
+        XCTAssertTrue(text(s).hasSuffix("\n"))
+    }
+
+    func testSortedRowsDoNotMove() {
+        let s = sheet()
+        s.sort(column: 1)
+        let before = text(s)
+        s.select(cell(1, 0))
+        s.moveRows(1)
+        XCTAssertEqual(text(s), before)
+    }
+
+    // MARK: Sorting
+
+    func testAClickSortsUpThenDownThenAsTheFileHasThem() {
+        let s = sheet()
+        s.sort(column: 2)   // numbers, as numbers: 8 before 12.4
+        XCTAssertEqual(column(s, 2), ["5.1", "8", "12.4", "28.75"])
+        s.sort(column: 2)
+        XCTAssertEqual(column(s, 2), ["28.75", "12.4", "8", "5.1"])
+        s.sort(column: 2)
+        XCTAssertNil(s.sorted)
+        XCTAssertEqual(s.order, [1, 2, 3, 4])
+        XCTAssertEqual(text(s), trails)   // of the view: no line of the file moved
+    }
+
+    func testTextSortsAsTextAndACellChangedGoesToItsOwnLine() {
+        let s = sheet()
+        s.sort(column: 1, ascending: false)
+        XCTAssertEqual(column(s, 1), ["Mossy Creek", "Lakeside Loop", "Granite Pass", "Eagle Ridge"])
+        s.set(row: 0, column: 2, to: "9")   // the first row shown is the file's last
+        XCTAssertEqual(lines(s)[4], "4,Mossy Creek,9,\"say \"\"hi\"\"\"")
+        s.unsorted()
+        XCTAssertEqual(s.order, [1, 2, 3, 4])
+    }
+
+    // MARK: Columns
+
+    func testAColumnIsInsertedInEveryLineAsOneChange() {
+        let s = sheet()
+        s.insertColumn(at: 1)
+        XCTAssertEqual(lines(s)[0], "id,,name,km,notes")
+        XCTAssertEqual(lines(s)[1], "1,,Eagle Ridge,12.4,\"Steep, exposed\"")
+        XCTAssertEqual(s.columns, 5)
+        XCTAssertEqual(s.head.column, 1)
+        s.step(back: true)
+        XCTAssertEqual(text(s), trails)
+    }
+
+    func testAColumnIsInsertedAfterTheLast() {
+        let s = sheet("a,b\n1,2\n")
+        s.insertColumn(at: 2)
+        XCTAssertEqual(text(s), "a,b,\n1,2,\n")
+    }
+
+    func testAColumnIsDeletedWithItsSeparator() {
+        let s = sheet()
+        s.sort(column: 2)
+        s.deleteColumn(1)
+        XCTAssertEqual(s.titles, ["id", "km", "notes"])
+        XCTAssertEqual(lines(s)[1], "1,12.4,\"Steep, exposed\"")
+        XCTAssertEqual(s.sorted?.column, 1)   // the sorting follows its column
+        s.deleteColumn(1)
+        XCTAssertNil(s.sorted)
+        XCTAssertEqual(lines(s)[4], "4,\"say \"\"hi\"\"\"")
+    }
+
+    func testTheLastColumnStays() {
+        let s = sheet("a\n1\n")
+        s.deleteColumn(0)
+        XCTAssertEqual(text(s), "a\n1\n")
+    }
+
+    func testAHiddenColumnStaysInTheFileAndTheCursorStepsOverIt() {
+        let s = sheet()
+        s.hide(column: 1)
+        XCTAssertEqual(s.hidden, [1])
+        XCTAssertEqual(text(s), trails)
+        s.select(cell(0, 0))
+        s.move(rows: 0, columns: 1)
+        XCTAssertEqual(s.head.column, 2)
+        s.move(rows: 0, columns: -1)
+        XCTAssertEqual(s.head.column, 0)
+        s.showAllColumns()
+        XCTAssertTrue(s.hidden.isEmpty)
+    }
+
+    func testTheLastColumnInSightIsNotHidden() {
+        let s = sheet("a,b\n1,2\n")
+        s.hide(column: 0)
+        s.hide(column: 1)
+        XCTAssertEqual(s.hidden, [0])
+    }
+
+    func testAColumnIsRenamedInTheFirstLine() {
+        let s = sheet()
+        s.retitle(column: 2, to: "distance, km")
+        XCTAssertEqual(lines(s)[0], "id,name,\"distance, km\",notes")
+        XCTAssertEqual(s.titles[2], "distance, km")
+        s.setHeader(false)
+        s.retitle(column: 0, to: "x")   // no header: no name to change
+        XCTAssertEqual(lines(s)[0], "id,name,\"distance, km\",notes")
+    }
+
+    // MARK: Other hands
+
+    func testTextChangedInTheEditorIsReadAgain() {
+        let s = sheet()
+        s.editor.replace(Pos(1, 0), Pos(2, 0), with: "")
+        s.changed()
+        XCTAssertEqual(column(s, 0), ["2", "3", "4"])
+        s.editor.replace(Pos(0, 0), Pos(0, 2), with: "key")
+        s.changed()
+        XCTAssertEqual(s.titles.first, "key")
+    }
+
+    func testAReadOnlyFileIsNotChanged() {
+        let s = sheet()
+        s.editor.readOnly = true
+        s.duplicate()
+        s.moveRows(1)
+        s.insertColumn(at: 0)
+        XCTAssertEqual(text(s), trails)
+    }
+
+    func testTabsSeparateATsv() {
+        let s = sheet("a\tb\n1\tx, y\n", separator: 9)
+        XCTAssertEqual(s.values(row: 0), ["1", "x, y"])
+        s.set(row: 0, column: 1, to: "p\tq")
+        XCTAssertEqual(text(s), "a\tb\n1\t\"p\tq\"\n")
+    }
+
+    // MARK: One step of undo
+
+    func testClearingARangeIsOneStepToUndo() {
+        let s = sheet()
+        s.select(cell(0, 1))
+        s.select(cell(2, 2), extending: true)
+        s.clear()
+        XCTAssertEqual(lines(s)[1], "1,,,\"Steep, exposed\"")
+        XCTAssertEqual(lines(s)[3], "3,,,")
+        s.step(back: true)
+        XCTAssertEqual(text(s), trails)
+        s.step(back: false)
+        XCTAssertEqual(lines(s)[2], "2,,,Good for kids")
+    }
+
+    func testAPasteOfManyCellsIsOneStepToUndo() {
+        let s = sheet()
+        s.select(cell(0, 0))
+        s.paste("9\tnine\n8\teight\n7\tseven")
+        XCTAssertEqual(lines(s)[1...3].map { String($0.prefix(7)) }, ["9,nine,", "8,eight", "7,seven"])
+        s.step(back: true)
+        XCTAssertEqual(text(s), trails)
+    }
+
+    func testWhatIsCopiedFromARangePastesBackTheSame() {
+        let s = sheet()
+        s.select(cell(0, 1))
+        s.select(cell(3, 3), extending: true)
+        let copied = s.chosenText
+        s.clear()
+        s.select(cell(0, 1))
+        s.paste(copied)
+        XCTAssertEqual(text(s), trails)
+    }
+
+    // MARK: Line endings and ragged files
+
+    private let dos = "id,name\r\n1,Eagle Ridge\r\n2,Lakeside Loop\r\n"
+
+    func testAFileWithDosLineEndingsKeepsThemThroughEveryChange() {
+        let changes: [(String, (Sheet) -> Void, String)] = [
+            ("cell", { $0.set(row: 0, column: 1, to: "A, B") }, "id,name\r\n1,\"A, B\"\r\n2,Lakeside Loop\r\n"),
+            ("title", { $0.retitle(column: 0, to: "n") }, "n,name\r\n1,Eagle Ridge\r\n2,Lakeside Loop\r\n"),
+            ("add", { $0.select(Sheet.Cell(row: 1, column: 0)); $0.add(below: true) }, "id,name\r\n1,Eagle Ridge\r\n2,Lakeside Loop\r\n,\r\n"),
+            ("delete", { $0.delete(rows: IndexSet(integer: 0)) }, "id,name\r\n2,Lakeside Loop\r\n"),
+            ("duplicate", { $0.select(Sheet.Cell(row: 0, column: 0)); $0.duplicate() }, "id,name\r\n1,Eagle Ridge\r\n1,Eagle Ridge\r\n2,Lakeside Loop\r\n"),
+            ("move", { $0.select(Sheet.Cell(row: 0, column: 0)); $0.moveRows(1) }, "id,name\r\n2,Lakeside Loop\r\n1,Eagle Ridge\r\n"),
+            ("insert column", { $0.insertColumn(at: 1) }, "id,,name\r\n1,,Eagle Ridge\r\n2,,Lakeside Loop\r\n"),
+            ("delete column", { $0.deleteColumn(0) }, "name\r\nEagle Ridge\r\nLakeside Loop\r\n"),
+        ]
+        for (name, change, expected) in changes {
+            let s = sheet(dos)
+            XCTAssertEqual(s.values(row: 0), ["1", "Eagle Ridge"], name)   // no stray \r in the last cell
+            change(s)
+            XCTAssertEqual(text(s), expected, name)
+            s.step(back: true)
+            XCTAssertEqual(text(s), dos, name + ", undone")
+        }
+    }
+
+    func testTheLastLineWithoutALineBreakStaysWithoutOne() {
+        let s = sheet("a,b\n1,2")
+        s.set(row: 0, column: 1, to: "9")
+        XCTAssertEqual(text(s), "a,b\n1,9")
+        s.insertColumn(at: 0)
+        XCTAssertEqual(text(s), ",a,b\n,1,9")
+        s.deleteColumn(0)
+        XCTAssertEqual(text(s), "a,b\n1,9")
+    }
+
+    private let ragged = "a,b,c\n1\n\n2,x\n3,y,z,extra\n"
+
+    func testAColumnIsInsertedIntoShortAndLongLinesAndEmptyLinesStayEmpty() {
+        let s = sheet(ragged)
+        s.insertColumn(at: 2)
+        XCTAssertEqual(text(s), "a,b,,c\n1,\n\n2,x,\n3,y,,z,extra\n")
+        s.step(back: true)
+        XCTAssertEqual(text(s), ragged)
+    }
+
+    func testAColumnIsDeletedOnlyFromTheLinesThatHaveIt() {
+        let s = sheet(ragged)
+        s.deleteColumn(1)
+        XCTAssertEqual(text(s), "a,c\n1\n\n2\n3,z,extra\n")
+        s.step(back: true)
+        XCTAssertEqual(text(s), ragged)
+    }
+
+    func testDeletingTheFirstColumnEmptiesALineThatHasOnlyIt() {
+        let s = sheet(ragged)
+        s.deleteColumn(0)
+        XCTAssertEqual(text(s), "b,c\n\n\nx\ny,z,extra\n")
+    }
+
+    func testQuotedCellsWithSeparatorsSurviveAColumnRewrite() {
+        let s = sheet()
+        s.insertColumn(at: 0)
+        s.deleteColumn(0)
+        XCTAssertEqual(text(s), trails)
+        s.deleteColumn(2)
+        XCTAssertEqual(lines(s)[1], "1,Eagle Ridge,\"Steep, exposed\"")
+        XCTAssertEqual(lines(s)[4], "4,Mossy Creek,\"say \"\"hi\"\"\"")
+    }
+
+    func testHiddenColumnsFollowAnInsertedAndADeletedColumn() {
+        let s = sheet()
+        s.hide(column: 2)
+        s.insertColumn(at: 1)
+        XCTAssertEqual(s.hidden, [3])
+        s.deleteColumn(0)
+        XCTAssertEqual(s.hidden, [2])
+        s.deleteColumn(2)
+        XCTAssertTrue(s.hidden.isEmpty)
+    }
+}

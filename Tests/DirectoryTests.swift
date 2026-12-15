@@ -1,0 +1,213 @@
+import XCTest
+@testable import Modest
+
+final class DirectoryTests: XCTestCase {
+    private let fm = FileManager.default
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let root { try fm.removeItem(at: root) }
+    }
+
+    @discardableResult
+    private func write(_ relative: String, _ text: String = "") throws -> URL {
+        let file = root.appendingPathComponent(relative)
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        return file
+    }
+
+    func testDeepChainIsBoundedButAllLevelsRemainReachable() throws {
+        let parts = (0..<96).map { "dir-\($0)" }
+        let relative = (parts + ["leaf.txt"]).joined(separator: "/")
+        try write(relative, "leaf")
+        XCTAssertEqual(ProjectFiles.walk(root), [relative])
+        let node = FileNode(url: root, isDirectory: true)
+        node.install(FileNode.scan(root, path: node.path, leftOut: nil, compact: true))
+        var current = node
+        var traversed = [String]()
+        while current.isDirectory {
+            let entries = current.listed(compact: true)
+            XCTAssertEqual(entries.count, 1)
+            current = try XCTUnwrap(entries.first)
+            let names = (current.chain ?? current.name).split(separator: "/").map(String.init)
+            XCTAssertLessThanOrEqual(names.count, FileNode.compactDepth + 1)
+            traversed += names
+            guard traversed.count <= parts.count + 1 else { return XCTFail("Folder cycle") }
+        }
+        XCTAssertEqual(traversed, parts + ["leaf.txt"])
+        XCTAssertEqual(try DocumentFile.read(current.url), Data("leaf".utf8))
+    }
+
+    func testHiddenGeneratedAndPackageFolders() throws {
+        for name in [".git", ".hidden", "build", "node_modules", "vendor", "target", "Sample.app/Contents"] {
+            try write("\(name)/skip.txt")
+        }
+        try write(".DS_Store")
+        try write("visible.txt")
+        XCTAssertEqual(ProjectFiles.walk(root), ["visible.txt"])
+        let names = FileNode(url: root, isDirectory: true).loaded.map(\.name)
+        XCTAssertTrue(names.contains(".hidden"))
+        XCTAssertTrue(names.contains("build"))
+        XCTAssertFalse(names.contains(".git"))
+        XCTAssertFalse(names.contains(".DS_Store"))
+    }
+
+    func testHiddenAndIgnoredTreeFiltersAreIndependent() throws {
+        for name in [".env", ".config/settings", "generated", "visible", ".secret"] { try write(name) }
+        let node = FileNode(url: root, isDirectory: true)
+        var status = Git.Status()
+        status.ignored = [node.path + "/generated", node.path + "/.secret"]
+        for hidden in [false, true] {
+            for ignored in [false, true] {
+                node.filter.showHidden = hidden
+                node.filter.leftOut = ignored ? nil : status
+                var expected: Set<String> = ["visible"]
+                if hidden { expected.formUnion([".env", ".config"]) }
+                if ignored { expected.insert("generated") }
+                if hidden && ignored { expected.insert(".secret") }
+                var changed = [FileNode]()
+                node.refresh(&changed)
+                XCTAssertEqual(Set(node.loaded.map(\.name)), expected)
+            }
+        }
+    }
+
+    func testHiddenFilesAffectCompactFolderChains() throws {
+        try write("src/.env")
+        try write("src/main/file")
+        let node = FileNode(url: root, isDirectory: true)
+        node.filter.showHidden = false
+        node.install(FileNode.scan(root, path: node.path, leftOut: nil, compact: true, showHidden: false))
+        XCTAssertEqual(node.listed(compact: true).first?.chain, "src/main")
+        node.filter.showHidden = true
+        var changed = [FileNode]()
+        node.refresh(&changed)
+        XCTAssertEqual(node.listed(compact: true).first?.name, "src")
+    }
+
+    @MainActor func testHomeAndItsAncestorsUseShallowListings() {
+        let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+        XCTAssertTrue(FileTreeController.isHomeOrAncestor(home.path))
+        XCTAssertTrue(FileTreeController.isHomeOrAncestor(home.deletingLastPathComponent().path))
+        XCTAssertTrue(FileTreeController.isHomeOrAncestor("/"))
+        XCTAssertFalse(FileTreeController.isHomeOrAncestor(home.path + "/project"))
+        XCTAssertFalse(FileTreeController.isHomeOrAncestor(String(home.path.dropLast())))
+    }
+
+    @MainActor func testTreeOptionsStartWithFileSize() {
+        let items = FileTreeController.optionsMenu().items
+        XCTAssertEqual(items.first?.representedObject as? String, "size")
+        XCTAssertFalse(items.contains { !$0.isSeparatorItem && $0.title.isEmpty })
+        XCTAssertTrue(items.contains { $0.action == #selector(AppDelegate.toggleTreeHiddenFiles(_:)) })
+        XCTAssertTrue(items.contains { $0.action == #selector(AppDelegate.toggleTreeIgnoredFiles(_:)) })
+    }
+
+    func testUnusualNamesDuplicateBasenamesAndEmptyFolders() throws {
+        let names = ["a b/λ/名.txt", "a b/β/名.txt", "100% #1/a,b:3.txt", "[]/🙂.json", "-dash/line\nbreak.txt"]
+        for name in names { try write(name, name) }
+        let empty = root.appendingPathComponent("empty")
+        try fm.createDirectory(at: empty, withIntermediateDirectories: true)
+        XCTAssertTrue(FileNode(url: empty, isDirectory: true).loaded.isEmpty)
+        XCTAssertEqual(Set(ProjectFiles.walk(root)), Set(names))
+        for name in names {
+            XCTAssertEqual(try DocumentFile.read(root.appendingPathComponent(name)), Data(name.utf8))
+        }
+    }
+
+    func testSymlinkCycleAndBrokenLinkNeverExpand() throws {
+        try write("a/b/leaf.txt")
+        try fm.createSymbolicLink(at: root.appendingPathComponent("a/b/loop"), withDestinationURL: root)
+        try fm.createSymbolicLink(atPath: root.appendingPathComponent("broken").path, withDestinationPath: "missing")
+        let files = ProjectFiles.walk(root)
+        XCTAssertEqual(files.filter { $0.hasSuffix("leaf.txt") }, ["a/b/leaf.txt"])
+        let sub = FileNode(url: root.appendingPathComponent("a/b"), isDirectory: true)
+        XCTAssertFalse(try XCTUnwrap(sub.loaded.first { $0.name == "loop" }).isDirectory)
+        XCTAssertThrowsError(try DocumentFile.read(root.appendingPathComponent("broken")))
+    }
+
+    func testRefreshKeepsUnchangedNodesAndDetectsReplacementByDirectory() throws {
+        let original = try write("item", "a")
+        try write("unchanged", "b")
+        let parent = FileNode(url: root, isDirectory: true)
+        let existing = try XCTUnwrap(parent.loaded.first { $0.name == "unchanged" })
+        try fm.moveItem(at: original, to: root.appendingPathComponent("renamed"))
+        try write("item/child")
+        var changes = [FileNode]()
+        parent.refresh(&changes)
+        XCTAssertTrue(changes.contains { $0 === parent })
+        XCTAssertEqual(parent.loaded.first?.name, "item")
+        XCTAssertEqual(parent.loaded.first?.isDirectory, true)
+        XCTAssertTrue(parent.loaded.contains { $0 === existing })
+        XCTAssertTrue(parent.loaded.contains { $0.name == "renamed" })
+        changes.removeAll()
+        parent.refresh(&changes)
+        XCTAssertTrue(changes.isEmpty)
+    }
+
+    func testIgnoreRulesBelongToOneTree() throws {
+        try write("src/hidden.txt")
+        try write("src/visible.txt")
+        let first = FileNode(url: root, isDirectory: true)
+        let second = FileNode(url: root, isDirectory: true)
+        var status = Git.Status()
+        status.ignored = [first.path + "/src/hidden.txt"]
+        first.filter.leftOut = status
+        XCTAssertEqual(first.loaded.first?.loaded.map(\.name), ["visible.txt"])
+        XCTAssertEqual(second.loaded.first?.loaded.map(\.name), ["hidden.txt", "visible.txt"])
+        first.filter.leftOut = nil
+        var changes = [FileNode]()
+        first.refresh(&changes)
+        XCTAssertEqual(first.loaded.first?.loaded.count, 2)
+    }
+
+    func testPartialScanAndForegroundLoadAgree() throws {
+        for file in ["dir2/file", "dir10/file", "a", "foo10", "foo2"] { try write(file) }
+        let parent = FileNode(url: root, isDirectory: true)
+        let scan = FileNode.scan(root, path: parent.path, leftOut: nil, compact: false)
+        parent.install(scan)
+        let nodes = parent.loaded
+        XCTAssertEqual(nodes.map(\.name), ["dir2", "dir10", "a", "foo2", "foo10"])
+        XCTAssertTrue(nodes.elementsEqual(parent.load(), by: ===))
+    }
+
+    func testGitListsEveryConflictedPathOnceAndMarksBothAddedAndDeleted() throws {
+        func git(_ args: String..., input: String = "") throws -> String {
+            let process = Process(), stdin = Pipe(), stdout = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-C", root.path] + args
+            process.standardInput = stdin
+            process.standardOutput = stdout
+            try process.run()
+            stdin.fileHandleForWriting.write(Data(input.utf8))
+            try stdin.fileHandleForWriting.close()
+            let data = stdout.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+        }
+
+        _ = try git("init", "-q", "-b", "fixture")
+        // Populate index stages directly, including conflicts without MERGE_HEAD.
+        let paths = ["added/ours and theirs.txt": [2, 3], "deleted.txt": [1], "both.txt": [1, 2, 3],
+                     "one-side.txt": [1, 2], "other-side.txt": [1, 3], "ours.txt": [2], "theirs.txt": [3]]
+        let hashes = try (1...3).map { try git("hash-object", "-w", "--stdin", input: "stage \($0)") }
+        var entries = ""
+        for (path, stages) in paths {
+            if path != "deleted.txt" { try write(path, "pending") }
+            for stage in stages { entries += "100644 \(hashes[stage - 1]) \(stage)\t\(path)\n" }
+        }
+        _ = try git("update-index", "--index-info", input: entries)
+        let repo = try XCTUnwrap(Git.root(of: root))
+        let status = try XCTUnwrap(Git.status(root: repo))
+        for name in paths.keys { XCTAssertEqual(status.mark(of: repo.path + "/" + name), "U", name) }
+        XCTAssertEqual(status.folderMark(of: repo.path + "/added"), "M")
+        XCTAssertEqual(Git.files(root: repo)?.sorted(), paths.keys.sorted())
+        XCTAssertEqual(Git.deletedFiles(root: repo), ["deleted.txt"])
+    }
+}

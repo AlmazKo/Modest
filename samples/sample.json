@@ -1,0 +1,9 @@
+{
+  "name": "modest",
+  "version": 1.5e3,
+  "enabled": true,
+  "nothing": null,
+  // line comment
+  "tags": ["metal", "appkit", "Привет"],
+  "nested": { "escape": "a \"quoted\" value", "n": -42 }
+}

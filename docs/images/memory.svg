@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="254" viewBox="0 0 460 254" role="img">
+<title>Memory at confirmed idle</title><rect width="460" height="254" fill="#f4f7fa"/>
+<g font-family="system-ui,sans-serif" fill="#192f40">
+<text x="16" y="28" font-size="20" font-weight="650">Memory at confirmed idle (MiB)</text>
+<text x="16" y="64" font-size="15" font-weight="650">XML · 100 MB</text>
+<text x="16" y="88" font-size="13" font-weight="400">Modest</text>
+<rect x="116" y="77" width="48.39" height="12" rx="2" fill="#126d60"/>
+<text x="171.39143555108492" y="88" font-size="12" font-weight="400">400.9</text>
+<text x="16" y="113" font-size="13" font-weight="400">TextEdit</text>
+<rect x="116" y="102" width="16.01" height="12" rx="2" fill="#627c92"/>
+<text x="139.00574795229198" y="113" font-size="12" font-weight="400">132.6</text>
+<text x="16" y="138" font-size="13" font-weight="400">Zed</text>
+<rect x="116" y="127" width="69.49" height="12" rx="2" fill="#627c92"/>
+<text x="192.49101882454377" y="138" font-size="12" font-weight="400">575.7</text>
+<text x="16" y="163" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="116" y="152" width="81.62" height="12" rx="2" fill="#627c92"/>
+<text x="204.62207213680128" y="163" font-size="12" font-weight="400">676.2</text>
+<text x="16" y="188" font-size="13" font-weight="400">VS Code</text>
+<rect x="116" y="177" width="164.78" height="12" rx="2" fill="#627c92"/>
+<text x="287.77712314987787" y="188" font-size="12" font-weight="400">1,365.1</text>
+<text x="16" y="213" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="116" y="202" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="375.0" y="213" font-size="12" font-weight="400">2,087.7</text>
+</g></svg>
