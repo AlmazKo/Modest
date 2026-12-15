@@ -1,0 +1,16 @@
+launch,step,since_launch_ms,state,mode,partition_limit,lines,footprint_MiB,peak_MiB
+initial,open,1643.6,open,plain,8,1048578,1138.25,1314.3
+initial,before-close,1884.1,open,plain,8,1048578,1138.27,1314.3
+initial,closed-500,2417.5,closed,plain,0,1,289.86,1329.45
+initial,closed-3500,5546.8,closed,plain,0,1,111.64,1329.45
+initial,closed-10000,12343.2,closed,plain,0,1,111.2,1329.45
+later,open,3658.5,open,plain,8,1048578,1134.86,1314.24
+later,before-close,3902.1,open,plain,8,1048578,1134.89,1314.24
+later,closed-500,4437.1,closed,plain,0,1,258.03,1328.2
+later,closed-3500,7511.5,closed,plain,0,1,79.8,1328.2
+later,closed-10000,14333.3,closed,plain,0,1,75.36,1328.2
+no-read,open,1682.2,open,plain,8,1048578,1136.1,1312.14
+no-read,before-close,1885.2,open,plain,8,1048578,1136.1,1312.14
+no-read,closed-500,2427.5,closed,plain,0,1,287.92,1327.31
+no-read,closed-3500,5449.0,closed,plain,0,1,109.69,1327.31
+no-read,closed-10000,12241.3,closed,plain,0,1,105.27,1327.31

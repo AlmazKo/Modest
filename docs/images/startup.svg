@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="254" viewBox="0 0 460 254" role="img">
+<title>Document window title</title><rect width="460" height="254" fill="#f4f7fa"/>
+<g font-family="system-ui,sans-serif" fill="#192f40">
+<text x="16" y="28" font-size="20" font-weight="650">Document window title (ms)</text>
+<text x="16" y="64" font-size="15" font-weight="650">Text · 1,599 B</text>
+<text x="16" y="88" font-size="13" font-weight="400">Modest</text>
+<rect x="116" y="77" width="12.57" height="12" rx="2" fill="#126d60"/>
+<text x="135.57390789862933" y="88" font-size="12" font-weight="400">151.8</text>
+<text x="16" y="113" font-size="13" font-weight="400">TextEdit</text>
+<rect x="116" y="102" width="26.78" height="12" rx="2" fill="#627c92"/>
+<text x="149.7796075337738" y="113" font-size="12" font-weight="400">323.3</text>
+<text x="16" y="138" font-size="13" font-weight="400">Zed</text>
+<rect x="116" y="127" width="19.90" height="12" rx="2" fill="#627c92"/>
+<text x="142.8962626959866" y="138" font-size="12" font-weight="400">240.2</text>
+<text x="16" y="163" font-size="13" font-weight="400">Sublime Text</text>
+<rect x="116" y="152" width="29.91" height="12" rx="2" fill="#627c92"/>
+<text x="152.91065969825462" y="163" font-size="12" font-weight="400">361.1</text>
+<text x="16" y="188" font-size="13" font-weight="400">VS Code</text>
+<rect x="116" y="177" width="84.88" height="12" rx="2" fill="#627c92"/>
+<text x="207.87801991914012" y="188" font-size="12" font-weight="400">1,024.7</text>
+<text x="16" y="213" font-size="13" font-weight="400">IntelliJ IDEA</text>
+<rect x="116" y="202" width="252.00" height="12" rx="2" fill="#627c92"/>
+<text x="375.0" y="213" font-size="12" font-weight="400">3,042.3</text>
+</g></svg>

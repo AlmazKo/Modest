@@ -1,0 +1,80 @@
+name: Modest
+options:
+  preGenCommand: scripts/fetch-grammars.sh   # tree-sitter and the grammars, into Vendor/
+  deploymentTarget:
+    macOS: "26.0"
+targets:
+  Modest:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - path: Resources/AppIcon.icns
+      - path: Resources/Localizable.xcstrings
+      - path: Resources/AboutArtwork.pdf
+      - path: Resources/ThirdPartyNotices.txt
+      - path: Vendor/queries
+        type: folder
+        buildPhase: resources
+      - path: Vendor
+        buildPhase: sources
+        compilerFlags: ["-w"]
+        includes:
+          - "tree-sitter/lib/src/lib.c"
+          - "tree-sitter-*/src/parser.c"
+          - "tree-sitter-*/src/scanner.c"
+          - "tree-sitter-typescript/typescript/src/parser.c"
+          - "tree-sitter-typescript/typescript/src/scanner.c"
+          - "tree-sitter-typescript/tsx/src/parser.c"
+          - "tree-sitter-typescript/tsx/src/scanner.c"
+          - "tree-sitter-php/php/src/parser.c"
+          - "tree-sitter-php/php/src/scanner.c"
+          - "tree-sitter-xml/xml/src/parser.c"
+          - "tree-sitter-xml/xml/src/scanner.c"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Modest
+        CFBundleIconFile: AppIcon
+        LSApplicationCategoryType: public.app-category.developer-tools
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        NSPrincipalClass: NSApplication
+        NSHighResolutionCapable: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Text
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.text, public.json, public.yaml, public.data, public.folder]
+    settings:
+      base:
+        MODEST_APP_ID: app.modest.editor
+        PRODUCT_BUNDLE_IDENTIFIER: "$(MODEST_APP_ID)"
+        STRING_CATALOG_GENERATE_SYMBOLS: YES
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: NO
+        MTL_FAST_MATH: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/Vendor/tree-sitter/lib/include", "$(SRCROOT)/Vendor/tree-sitter/lib/src",
+                              "$(SRCROOT)/Vendor/tree-sitter-typescript/typescript/src"]   # its common/scanner.h wants tree_sitter/parser.h
+        ARCHS: arm64   # Apple Silicon only
+    scheme:
+      testTargets:
+        - ModestTests
+  ModestTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests]
+    dependencies:
+      - target: Modest
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.modest.editor.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ARCHS: arm64
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/Vendor/tree-sitter/lib/include"]

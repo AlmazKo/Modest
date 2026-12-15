@@ -1,0 +1,16 @@
+{
+  "system": "Apple M5 Max · 128 GB · macOS 27.2.1 · 26B131 · 1512×982 pt @ 2.0× · AC Power",
+  "apps": {
+    "Modest": {
+      "version": "0.1 (1)",
+      "sha256": "7f344296de794ffe98608e075c68642467c19a505f0b8b5e91298083af2dd5d4"
+    }
+  },
+  "runs": 5,
+  "revision": "3678f07",
+  "corpus": [
+    "editor-v1: verified 42 files, 1118.4 MiB",
+    "private/sessions-v1: verified 7 files, 683.8 MiB"
+  ],
+  "threshold_binary": "d556a8aadd873bc2cbb697b74b8e9395bdc08dbc7001cc1b441846ceaf92310b"
+}

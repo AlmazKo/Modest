@@ -1,0 +1,30 @@
+files/50.json, UTF-16: 0.1 MB source, parse 0.00 s
+  live after parse: 1.0 MB in 9532 allocations (19.8x the source); after parser reset 1.0 MB; peak 1.0 MB
+  by size:
+  visible nodes: 21937 (named+anonymous)
+  after tree delete: 0.0 MB live
+files/200.json, UTF-16: 0.2 MB source, parse 0.01 s
+  live after parse: 4.0 MB in 38054 allocations (19.8x the source); after parser reset 4.0 MB; peak 4.0 MB
+  by size:
+  visible nodes: 87757 (named+anonymous)
+  after tree delete: 0.0 MB live
+files/500.json, UTF-16: 0.5 MB source, parse 0.02 s
+  live after parse: 10.1 MB in 95111 allocations (19.7x the source); after parser reset 10.1 MB; peak 10.1 MB
+  by size:
+  visible nodes: 219427 (named+anonymous)
+  after tree delete: 0.0 MB live
+files/50.kt, UTF-16: 0.1 MB source, parse 0.01 s
+  live after parse: 4.4 MB in 44984 allocations (86.3x the source); after parser reset 4.4 MB; peak 4.4 MB
+  by size:
+  visible nodes: 28101 (named+anonymous)
+  after tree delete: 0.0 MB live
+files/200.kt, UTF-16: 0.2 MB source, parse 0.02 s
+  live after parse: 17.1 MB in 174328 allocations (83.6x the source); after parser reset 17.1 MB; peak 17.1 MB
+  by size: 96-111B:147070
+  visible nodes: 108941 (named+anonymous)
+  after tree delete: 0.0 MB live
+files/500.kt, UTF-16: 0.5 MB source, parse 0.05 s
+  live after parse: 41.9 MB in 427384 allocations (81.9x the source); after parser reset 41.9 MB; peak 42.0 MB
+  by size: 96-111B:360586
+  visible nodes: 267101 (named+anonymous)
+  after tree delete: 0.1 MB live

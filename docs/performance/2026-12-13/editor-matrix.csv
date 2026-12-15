@@ -1,0 +1,145 @@
+file,editor,run,title_ms,idle_confirmed_s,cpu_s,footprint_MiB,peak_MiB,status
+config.json,Modest,1,167.0,1.271,0.161,204.1,236.1,ok
+config.json,Sublime Text,1,336.5,1.857,0.802,195.6,519.7,ok
+config.json,Zed,1,246.1,8.639,1.099,370.2,370.2,ok
+config.json,VS Code,1,986.4,9.791,5.927,1078.2,1715.4,ok
+config.json,IntelliJ IDEA,1,2856.1,12.361,91.21,2132.5,3214.8,ok
+config.json,TextEdit,1,272.7,2.332,0.199,35.8,35.8,ok
+mixed.md,Modest,1,141.9,1.222,0.296,277.7,277.7,ok
+mixed.md,Sublime Text,1,344.2,1.881,0.989,228.5,548.5,ok
+mixed.md,Zed,1,228.2,3.369,1.039,372.5,372.5,ok
+mixed.md,VS Code,1,1034.3,9.102,6.729,1345.9,1812.9,ok
+mixed.md,IntelliJ IDEA,1,3083.5,24.451,98.155,2486.7,3583.5,ok
+mixed.md,TextEdit,1,290.0,2.34,0.225,36.0,36.0,ok
+notes.txt,Modest,1,151.8,1.221,0.172,235.7,235.7,ok
+notes.txt,Sublime Text,1,342.0,2.513,0.835,509.7,516.6,ok
+notes.txt,Zed,1,240.2,2.709,0.453,292.4,295.0,ok
+notes.txt,VS Code,1,1024.7,7.243,5.479,955.0,1472.5,ok
+notes.txt,IntelliJ IDEA,1,2801.5,12.801,89.253,2197.8,4694.2,ok
+notes.txt,TextEdit,1,323.3,1.372,0.209,37.0,37.0,ok
+reference.md,Modest,1,164.4,1.329,0.181,250.4,250.4,ok
+reference.md,Sublime Text,1,425.9,2.499,0.952,533.5,533.5,ok
+reference.md,Zed,1,284.5,1.655,0.611,346.1,346.2,ok
+reference.md,VS Code,1,1039.7,6.828,6.345,1132.9,1721.2,ok
+reference.md,IntelliJ IDEA,1,3098.7,12.996,101.331,5133.4,5202.0,ok
+reference.md,TextEdit,1,299.4,1.357,0.217,36.1,36.1,ok
+records.xml,Modest,1,147.2,1.341,0.33,412.0,412.0,ok
+records.xml,Sublime Text,1,440.6,2.528,2.001,690.5,697.9,ok
+records.xml,Zed,1,287.5,3.58,2.97,575.7,597.7,ok
+records.xml,VS Code,1,1182.9,12.297,6.662,1324.2,1885.2,ok
+records.xml,IntelliJ IDEA,1,2775.8,11.752,84.941,2670.3,3011.1,ok
+records.xml,TextEdit,1,568.5,2.672,0.461,132.2,132.2,ok
+sqlite3.c,Modest,1,144.6,1.653,0.685,434.3,434.5,ok
+sqlite3.c,Sublime Text,1,453.5,2.081,1.506,560.2,560.2,ok
+sqlite3.c,Zed,1,295.7,2.848,2.015,516.8,543.7,ok
+sqlite3.c,VS Code,1,1100.2,10.875,13.382,1270.1,1805.7,ok
+sqlite3.c,IntelliJ IDEA,1,15491.8,43.422,167.455,2349.9,3374.9,ok
+sqlite3.c,TextEdit,1,307.9,1.361,0.239,46.0,46.0,ok
+config.json,Sublime Text,2,361.1,1.872,0.867,516.6,518.9,ok
+config.json,Zed,2,220.5,2.83,0.653,345.1,345.2,ok
+config.json,VS Code,2,1028.3,5.821,5.584,1204.3,1594.5,ok
+config.json,IntelliJ IDEA,2,2881.0,11.886,90.593,2775.6,3131.4,ok
+config.json,TextEdit,2,283.5,2.34,0.216,35.8,35.8,ok
+config.json,Modest,2,139.3,1.223,0.168,236.0,236.0,ok
+mixed.md,Sublime Text,2,350.8,2.619,1.07,533.3,543.2,ok
+mixed.md,Zed,2,228.9,3.893,0.987,355.5,355.5,ok
+mixed.md,VS Code,2,1027.0,7.642,5.82,1205.1,1583.4,ok
+mixed.md,IntelliJ IDEA,2,3036.3,12.293,92.651,3129.7,3609.8,ok
+mixed.md,TextEdit,2,265.1,2.315,0.204,35.5,35.5,ok
+mixed.md,Modest,2,114.0,1.226,0.294,290.6,290.6,ok
+notes.txt,Sublime Text,2,361.1,1.886,0.829,197.4,517.5,ok
+notes.txt,Zed,2,231.2,2.606,0.429,292.0,314.3,ok
+notes.txt,VS Code,2,1020.6,6.937,5.732,1204.5,1491.4,ok
+notes.txt,IntelliJ IDEA,2,3042.3,20.401,97.088,3088.9,3435.6,ok
+notes.txt,TextEdit,2,276.2,2.307,0.197,36.4,36.4,ok
+notes.txt,Modest,2,165.5,1.33,0.2,57.9,236.1,ok
+reference.md,Sublime Text,2,468.1,1.997,1.106,217.4,537.4,ok
+reference.md,Zed,2,374.5,1.756,0.733,348.4,348.4,ok
+reference.md,VS Code,2,1363.7,9.39,7.706,1229.9,1732.2,ok
+reference.md,IntelliJ IDEA,2,5661.9,28.94,131.856,2597.1,3917.4,ok
+reference.md,TextEdit,2,383.9,1.442,0.28,36.3,36.3,ok
+reference.md,Modest,2,215.5,1.441,0.246,75.0,251.0,ok
+records.xml,Sublime Text,2,471.6,3.042,2.65,676.2,698.5,ok
+records.xml,Zed,2,681.5,5.223,4.32,575.7,575.8,ok
+records.xml,VS Code,2,1903.3,6.825,8.364,1430.7,1911.3,ok
+records.xml,IntelliJ IDEA,2,5564.2,21.722,122.812,2069.3,3249.0,ok
+records.xml,TextEdit,2,721.8,2.757,0.597,134.0,134.0,ok
+records.xml,Modest,2,177.0,1.444,0.448,227.2,403.2,ok
+sqlite3.c,Sublime Text,2,510.6,2.4,1.964,571.3,571.3,ok
+sqlite3.c,Zed,2,532.4,3.167,2.87,515.2,544.3,ok
+sqlite3.c,VS Code,2,1730.9,16.288,12.83,1014.7,1840.8,ok
+sqlite3.c,IntelliJ IDEA,2,,,,,,idle timeout
+sqlite3.c,TextEdit,2,596.5,2.687,0.444,46.7,46.7,ok
+sqlite3.c,Modest,2,293.9,2.865,1.506,435.1,435.2,ok
+config.json,Zed,3,582.8,6.769,1.65,388.7,388.7,ok
+config.json,VS Code,3,1493.8,5.964,6.757,1205.6,1603.8,ok
+config.json,IntelliJ IDEA,3,5587.3,32.702,145.932,2834.3,3158.5,ok
+config.json,TextEdit,3,461.3,2.517,0.32,36.1,36.1,ok
+config.json,Modest,3,390.9,1.574,0.318,60.4,236.4,ok
+config.json,Sublime Text,3,543.0,2.099,1.207,515.4,515.4,ok
+mixed.md,Zed,3,375.0,2.937,1.231,349.7,349.7,ok
+mixed.md,VS Code,3,1201.4,5.727,8.605,1380.4,1740.0,ok
+mixed.md,IntelliJ IDEA,3,6263.6,19.639,145.328,2451.3,3465.2,ok
+mixed.md,TextEdit,3,295.2,2.331,0.203,35.9,35.9,ok
+mixed.md,Modest,3,158.5,1.332,0.396,291.5,291.5,ok
+mixed.md,Sublime Text,3,567.2,3.197,2.009,526.0,536.0,ok
+notes.txt,Zed,3,1006.5,3.455,0.904,293.8,297.6,ok
+notes.txt,VS Code,3,3376.9,11.334,10.436,1168.7,1318.0,ok
+notes.txt,IntelliJ IDEA,3,4502.5,19.974,150.129,2194.9,3287.4,ok
+notes.txt,TextEdit,3,335.0,2.438,0.259,37.0,37.0,ok
+notes.txt,Modest,3,121.7,1.219,0.184,236.8,236.8,ok
+notes.txt,Sublime Text,3,1561.6,4.378,2.051,493.8,499.0,ok
+reference.md,Zed,3,1027.2,3.351,1.208,348.8,348.8,ok
+reference.md,VS Code,3,3212.4,11.385,10.586,1311.8,1902.9,ok
+reference.md,IntelliJ IDEA,3,5401.5,20.51,159.029,2576.6,3698.7,ok
+reference.md,TextEdit,3,302.0,2.353,0.22,36.1,36.1,ok
+reference.md,Modest,3,225.3,1.426,0.239,74.4,250.4,ok
+reference.md,Sublime Text,3,532.6,2.198,1.496,532.6,532.8,ok
+records.xml,Zed,3,1367.3,9.24,6.492,600.6,600.7,ok
+records.xml,VS Code,3,1982.9,7.42,9.507,1365.1,1695.6,ok
+records.xml,IntelliJ IDEA,3,4448.1,17.443,132.642,2087.7,3270.7,ok
+records.xml,TextEdit,3,877.5,2.95,0.711,132.6,132.6,ok
+records.xml,Modest,3,893.4,2.23,0.543,400.9,400.9,ok
+records.xml,Sublime Text,3,644.9,4.461,3.805,358.9,701.5,ok
+sqlite3.c,Zed,3,864.2,9.585,5.729,288.7,566.8,ok
+sqlite3.c,VS Code,3,4249.8,24.708,24.837,1565.9,1736.0,ok
+sqlite3.c,IntelliJ IDEA,3,,,,,,idle timeout
+sqlite3.c,TextEdit,3,588.9,2.753,0.332,46.4,46.4,ok
+sqlite3.c,Modest,3,184.0,2.398,1.149,436.3,436.4,ok
+sqlite3.c,Sublime Text,3,2537.4,5.816,2.689,307.2,631.4,ok
+empty.txt,Modest,1,237.0,1.355,0.253,234.2,234.2,ok
+empty.txt,Sublime Text,1,516.2,2.736,1.273,508.8,514.0,ok
+empty.txt,Zed,1,231.2,1.336,0.33,290.8,295.7,ok
+empty.txt,VS Code,1,1136.6,8.515,7.661,1039.5,1375.2,ok
+empty.txt,IntelliJ IDEA,1,10759.5,16.692,62.761,2539.4,2606.2,ok
+empty.txt,TextEdit,1,539.0,1.68,0.307,35.1,35.5,ok
+config.yaml,Modest,1,194.7,1.336,0.242,59.7,235.7,ok
+config.yaml,Sublime Text,1,1506.5,3.401,1.386,191.4,516.5,ok
+config.yaml,Zed,1,458.6,5.175,1.383,363.3,363.4,ok
+config.yaml,VS Code,1,2541.5,9.245,9.17,864.2,1724.8,ok
+config.yaml,IntelliJ IDEA,1,20977.7,37.805,143.655,3434.2,3794.2,ok
+config.yaml,TextEdit,1,460.4,2.549,0.32,35.7,35.7,ok
+empty.txt,Sublime Text,2,1925.6,5.103,1.659,180.4,515.1,ok
+empty.txt,Zed,2,690.5,3.48,0.876,292.0,295.8,ok
+empty.txt,VS Code,2,3281.9,10.971,12.295,997.2,1379.6,ok
+empty.txt,IntelliJ IDEA,2,6103.3,19.631,138.934,2742.2,3105.6,ok
+empty.txt,TextEdit,2,394.2,1.548,0.309,34.9,35.0,ok
+empty.txt,Modest,2,183.6,1.421,0.303,59.3,235.4,ok
+config.yaml,Sublime Text,2,595.5,2.668,1.665,355.2,594.7,ok
+config.yaml,Zed,2,446.0,2.026,1.118,168.0,345.9,ok
+config.yaml,VS Code,2,2552.4,9.421,11.152,1171.2,1592.0,ok
+config.yaml,IntelliJ IDEA,2,8537.4,28.476,149.808,2162.4,3205.4,ok
+config.yaml,TextEdit,2,324.9,2.359,0.242,35.5,35.5,ok
+config.yaml,Modest,2,206.1,1.343,0.288,59.0,237.3,ok
+empty.txt,Zed,3,454.9,3.171,0.802,291.4,295.8,ok
+empty.txt,VS Code,3,1588.6,7.043,7.374,971.4,1588.8,ok
+empty.txt,IntelliJ IDEA,3,5848.5,24.193,145.947,2706.0,3025.7,ok
+empty.txt,TextEdit,3,284.1,1.376,0.193,34.7,34.7,ok
+empty.txt,Modest,3,175.1,1.317,0.22,58.6,234.6,ok
+empty.txt,Sublime Text,3,460.6,1.987,1.118,194.1,514.1,ok
+config.yaml,Zed,3,428.8,5.635,1.409,364.4,364.8,ok
+config.yaml,VS Code,3,2119.8,9.139,11.158,1149.9,1534.3,ok
+config.yaml,IntelliJ IDEA,3,7217.1,31.518,158.865,4155.6,4159.5,ok
+config.yaml,TextEdit,3,345.2,2.403,0.261,35.9,35.9,ok
+config.yaml,Modest,3,179.7,1.334,0.249,237.1,237.1,ok
+config.yaml,Sublime Text,3,525.0,2.09,1.31,516.8,519.2,ok

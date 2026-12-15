@@ -1,0 +1,36 @@
+tabs/large.json, UTF-8: 29.4 MB source, parse 1.21 s
+  live after parse: 710.9 MB in 6802974 allocations (24.2x the source); after parser reset 710.9 MB; peak 710.9 MB
+  by size: 96-111B:3222449 112-127B:3580501
+  visible nodes: 14322003 (named+anonymous)
+   {:358050 ,:1432199 }:358050 ::1432200 ":3580500 string_content:2148300 escape_sequence:358050 number:358050 true:358050 null:358050 object:358050 pair:1432200 string:1790250
+  after tree delete: 0.5 MB live
+tabs/large.json, UTF-16: 29.4 MB source, parse 1.22 s
+  live after parse: 710.9 MB in 6802974 allocations (24.2x the source); after parser reset 710.9 MB; peak 710.9 MB
+  by size: 96-111B:3222449 112-127B:3580501
+  visible nodes: 14322003 (named+anonymous)
+   {:358050 ,:1432199 }:358050 ::1432200 ":3580500 string_content:2148300 escape_sequence:358050 number:358050 true:358050 null:358050 object:358050 pair:1432200 string:1790250
+  after tree delete: 0.5 MB live
+tabs/large.json: 29.36 MB source, tree 710.9 MB (x24.2), 6802949 heap nodes
+  hidden one-child wrappers: 0 nodes, 0.0 MB (0% of the tree)
+  all hidden non-repeat nodes: 68.7 MB (10%); repeat nodes: 240.6 MB (34%)
+    object_repeat1                         1790250 nodes   171.9 MB
+    _string_content                         716100 nodes    68.7 MB
+    array_repeat1                           716097 nodes    68.7 MB
+symbol                      heap      (leaves, lookahead>=16)   inline     avg children
+{                                 0  (         0,          0)      358050   0.0
+,                                 0  (         0,          0)     1432199   0.0
+}                                 0  (         0,          0)      358050   0.0
+:                                 0  (         0,          0)     1432200   0.0
+"                                 0  (         0,          0)     3580500   0.0
+string_content                    0  (         0,          0)     2148300   0.0
+escape_sequence                   0  (         0,          0)      358050   0.0
+number                            0  (         0,          0)      358050   0.0
+true                              0  (         0,          0)      358050   0.0
+null                              0  (         0,          0)      358050   0.0
+object                       358050  (         0,          0)           0   4.0
+pair                        1432200  (         0,          0)           0   3.0
+string                      1790250  (         0,          0)           0   3.0
+_string_content              716100  (         0,          0)           0   2.0
+object_repeat1              1790250  (         0,          0)           0   2.0
+array_repeat1                716097  (         0,          0)           0   2.0
+sizeof(SubtreeHeapData) = 80, sizeof(Subtree) = 8

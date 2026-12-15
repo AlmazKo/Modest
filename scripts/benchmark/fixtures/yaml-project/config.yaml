@@ -1,0 +1,10 @@
+name: Trail Notes
+environment: local
+server:
+  host: localhost
+  port: 8080
+logging:
+  level: info
+features:
+  offline: true
+  autosave: true

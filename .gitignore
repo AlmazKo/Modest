@@ -1,0 +1,13 @@
+build/
+output/
+*.xcodeproj
+Info.plist
+build.log
+Vendor/
+.DS_Store
+
+# Local benchmark inputs and session archives
+/scripts/benchmark/fixtures/private/
+
+# Local editor configuration
+.idea/

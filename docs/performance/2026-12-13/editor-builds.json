@@ -1,0 +1,32 @@
+{
+  "Modest": {
+    "version": "0.1",
+    "build": "1",
+    "executable_sha256": "90546428224be997e1e9c4609b36b81637336484d28e7919736d544a4e3b0fc1"
+  },
+  "Sublime Text": {
+    "version": "Build 4215",
+    "build": "4215",
+    "executable_sha256": "1b3821733210d98eca8f46d97d0919d6b05d5d80324854090a095298835bc66a"
+  },
+  "Zed": {
+    "version": "1.32.0",
+    "build": "20261209.153206",
+    "executable_sha256": "d0efa42d5de5b9e62f34ea74c9179be8264a5239360e02f6b973543e7d77dcc0"
+  },
+  "Visual Studio Code": {
+    "version": "1.150.0",
+    "build": "1.150.0",
+    "executable_sha256": "dfde9183cb788c263fe35e7657e33cb9fdd8fa845cd25e977fd900fa8b204eae"
+  },
+  "IntelliJ IDEA": {
+    "version": "2026.3.1",
+    "build": "IU-263.8311.190",
+    "executable_sha256": "6d740a7987786f2ec91c7565497fbee615a0e29a386e7501415c4771b1f201b9"
+  },
+  "TextEdit": {
+    "version": "1.21",
+    "build": "419",
+    "executable_sha256": "ac7d59aaac383e0a7eb8d8587d329419154d4dcbdd9fe557872ba1e57edafc82"
+  }
+}
