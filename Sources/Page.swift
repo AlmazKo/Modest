@@ -8,8 +8,8 @@ import Metal
     let editor: EditorView
     let canvas = PageCanvas()
     var view: NSView { canvas }
-    /// A link to a file was followed.
-    var onOpen: ((URL) -> Void)?
+    /// A link to a file was followed — to a line of it (1-based, as the gutter counts), when it names one.
+    var onOpen: ((URL, (line: Int, column: Int)?) -> Void)?
     private(set) var blocks = [MarkdownBlock]()
 
     init(editor: EditorView, file: URL?) {
@@ -53,14 +53,24 @@ import Metal
     private struct Mark { var x: Float; var font: Int32; var glyph: CGGlyph; var attr: Int32 }
     /// A stretch of a row in one attribute: what a ground, an underline or a link's place is as wide as.
     private struct Span { var x: Int, w: Int; var attr: Int32 }
-    private struct Attr: Equatable { var color: UInt32 = 0; var code = false, strike = false; var link = -1 }
+    /// `rise`: raised off the baseline (a footnote's number); `picture`: a picture in the line, of `inlinePictures`.
+    private struct Attr: Equatable { var color: UInt32 = 0; var code = false, strike = false; var link = -1; var rise = 0; var picture = -1 }
     /// A row of text: where it stands, how tall it is, where in it the baseline is.
     /// (`line`, and the piece of `string` it sets, are kept for the selection: which character is under a point, and where a character stands.)
+    /// The tallest row of a table on the page: how far from its place in `rows` a line of it can stand.
+    private var tallestRow = 0
     private struct Row {
         var x: Int, y: Int, h: Int, baseline: Int
         var size: CGFloat
         var marks: Range<Int>, spans: Range<Int>
         var line: CTLine, string: NSString, range: NSRange
+        /// In a table: the column of the cell this line is of; -1 elsewhere.
+        var cell = -1
+        /// In a table: the top of the table's row, which all its cells' lines are read at.
+        var band = 0
+        var reads: Int { cell < 0 ? y : band }
+        /// Not of the text: a code block's language. Not selected, not copied.
+        var quiet = false
     }
     /// A place in the page's text: a row, in the order they are read, and a character of its string.
     private struct Place: Comparable {
@@ -75,6 +85,10 @@ import Metal
     private var blocks = [MarkdownBlock]()
     private var marks = [Mark](), spans = [Span](), attrs = [Attr](), rows = [Row](), grounds = [Ground](), pictures = [Picture](), spots = [Spot]()
     private var links = [String]()
+    /// The pictures standing in lines of text, at the size they are shown.
+    private var inlinePictures = [(url: URL, w: Int, h: Int)]()
+    /// How wide the page's column is: no picture in a line is wider.
+    private var columnW = 0
     private var anchors = [(line: Int, y: Int)](), slugs = [String: Int]()
     private var contentH = 0, laidOutW = -1
     private var scrollY = 0
@@ -86,6 +100,8 @@ import Metal
     /// How much larger than the text each heading is set.
     private static let factors: [CGFloat] = [1, 2, 1.5, 1.25, 1.1, 1, 1]
     private static let mark = NSAttributedString.Key("modest.page.attr")
+    /// On a picture's place in a line: how tall the picture is — the line is made as tall.
+    private static let lift = NSAttributedString.Key("modest.page.lift")
 
     private var cw: Int { atlas.cellW }
     private var ch: Int { atlas.cellH }
@@ -97,6 +113,18 @@ import Metal
     private var hair: Int { max(1, Int(scale / 2)) }
     private var gap: Int { Int(textSize * 0.85) }
     private func tinted(_ color: UInt32, _ alpha: UInt32) -> UInt32 { color & 0x00FF_FFFF | alpha << 24 }
+    /// GitHub's colours for its alerts, on a light page and on a dark one.
+    private func alertColor(_ kind: MarkdownAlert) -> UInt32 {
+        let bg = theme.bg, dark = 0.299 * Double(bg & 0xFF) + 0.587 * Double(bg >> 8 & 0xFF) + 0.114 * Double(bg >> 16 & 0xFF) < 128
+        let hex: UInt32 = switch kind {
+        case .note: dark ? 0x4493F8 : 0x0969DA
+        case .tip: dark ? 0x3FB950 : 0x1A7F37
+        case .important: dark ? 0xAB7DF8 : 0x8250DF
+        case .warning: dark ? 0xD29922 : 0x9A6700
+        case .caution: dark ? 0xF85149 : 0xD1242F
+        }
+        return 0xFF00_0000 | (hex & 0xFF) << 16 | (hex >> 8 & 0xFF) << 8 | hex >> 16
+    }
     private var band: UInt32 { tinted(theme.fg, 0x0F) }
     private var line: UInt32 { tinted(theme.fg, 0x26) }
 
@@ -152,8 +180,9 @@ import Metal
         blocks.contains { block in
             switch block {
             case .code: return true
-            case .quote(let inner, _): return hasCode(inner)
+            case .quote(let inner, _), .alert(_, let inner, _): return hasCode(inner)
             case .list(_, _, let items, _): return items.contains { hasCode($0.blocks) }
+            case .footnotes(let notes, _): return notes.contains { hasCode($0.blocks) }
             default: return false
             }
         }
@@ -161,6 +190,7 @@ import Metal
 
     func show(_ blocks: [MarkdownBlock]) {
         self.blocks = blocks
+        located.removeAll()
         compose()
         redraw()
     }
@@ -169,8 +199,8 @@ import Metal
 
     private func compose() {
         let before = rows.count
-        marks.removeAll(keepingCapacity: true); spans.removeAll(keepingCapacity: true); attrs = [Attr(color: theme.fg)]; rows.removeAll(keepingCapacity: true)
-        grounds.removeAll(); pictures.removeAll(); spots.removeAll(); links.removeAll(); anchors.removeAll(); slugs.removeAll()
+        marks.removeAll(keepingCapacity: true); spans.removeAll(keepingCapacity: true); attrs = [Attr(color: theme.fg)]; rows.removeAll(keepingCapacity: true); tallestRow = 0
+        grounds.removeAll(); pictures.removeAll(); spots.removeAll(); links.removeAll(); anchors.removeAll(); slugs.removeAll(); inlinePictures.removeAll()
         laidOutW = viewW
         guard viewW > 0, atlas != nil else { contentH = 0; return }
         let had = before
@@ -178,9 +208,11 @@ import Metal
         // No wider than reads well: some ninety characters of the text's size.
         let width = max(Int(240 * scale), min(viewW - 2 * margin - ScrollBar.reach(scale), Int(textSize * 55)))
         var y = Int(18 * scale)
+        columnW = width
         flow(blocks, x: margin, width: width, y: &y, tone: 0xFF, depth: 0)
         contentH = y + Int(40 * scale)
-        rows.sort { $0.y != $1.y ? $0.y < $1.y : $0.x < $1.x }   // as they are read: down the page, along a table's row
+        // As they are read: down the page, and a table's row cell after cell, each cell's wrapped lines together.
+        rows.sort { $0.reads != $1.reads ? $0.reads < $1.reads : $0.cell != $1.cell ? $0.cell < $1.cell : $0.y != $1.y ? $0.y < $1.y : $0.x < $1.x }
         if rows.count != had { anchor = nil; head = nil }      // (the same rows set again — code coloured anew — keep what is selected)
         clampScroll()
     }
@@ -200,15 +232,38 @@ import Metal
     /// Markdown's pieces as text to typeset: prose in the system's font at `size`, code in the editor's.
     private func text(_ pieces: [MarkdownInline], size: CGFloat, tone: UInt32, bold: Bool = false) -> NSAttributedString {
         let out = NSMutableAttributedString()
+        func index(_ link: String) -> Int { links.firstIndex(of: link) ?? { links.append(link); return links.count - 1 }() }
         for piece in pieces {
             var a = Attr(color: tinted(theme.fg, tone), code: piece.code, strike: piece.strike)
-            if let link = piece.link {
+            if let tag = piece.tag {   // HTML is not laid out: its tags are coloured as the editor colours them
+                let kind: Kind = tag == .name ? .keyword : tag == .attribute ? .meta : tag == .value ? .string : .comment
+                a.color = tinted(theme.kinds[Int(kind.rawValue)], tone)
+            }
+            // A file named in the text is a link only when it is there.
+            if let link = piece.file ? piece.link.flatMap(locate) : piece.link {
                 a.color = tinted(theme.link, tone)
-                a.link = links.firstIndex(of: link) ?? { links.append(link); return links.count - 1 }()
+                a.link = index(link)
             }
             let heavy = piece.bold || bold
             let font = piece.code ? codeFont((size * codeSize / textSize).rounded(), style: (heavy ? Kind.bold : 0) | (piece.italic ? Kind.italic : 0))
                 : proseFont(size, bold: heavy, italic: piece.italic)
+            if piece.note {   // a footnote's number: smaller, raised
+                a.rise = Int((size * 0.36).rounded())
+                out.append(self.piece(piece.text, proseFont((size * 0.72).rounded(), bold: heavy), a))
+                continue
+            }
+            if let path = piece.picture {
+                if let url = resolve(path), let shown = pictureSize(url) {   // beside the file: the picture itself, standing on the line
+                    let w = max(1, min(Int(shown.width * scale), columnW)), h = max(1, Int(shown.height * CGFloat(w) / shown.width))
+                    a.picture = inlinePictures.count
+                    inlinePictures.append((url, w, h))
+                    out.append(room(w, h, font, a))
+                } else {   // on the web, or not there: its alt text, leading to it
+                    if a.link < 0 { a.color = tinted(theme.link, tone); a.link = index(path) }
+                    out.append(self.piece("🖼 " + piece.text, font, a))
+                }
+                continue
+            }
             // Code in a line stands a little off its neighbours: its ground is wider than its letters.
             if piece.code {
                 var air = a
@@ -216,9 +271,32 @@ import Metal
                 if out.length > 0 { out.append(self.piece("\u{2009}", proseFont(size), air)) }
                 out.append(self.piece(piece.text, font, a, ligatures: Settings.ligatures))
                 out.append(self.piece("\u{2009}", proseFont(size), air))
-            } else { out.append(self.piece(piece.image ? "🖼 " + piece.text : piece.text, font, a)) }
+            } else { out.append(self.piece(piece.text, font, a)) }
         }
         return out
+    }
+
+    /// A picture's place in a line of text: a character as wide as the picture, as tall above the baseline.
+    private func room(_ w: Int, _ h: Int, _ font: CTFont, _ a: Attr) -> NSAttributedString {
+        var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1,
+                                               dealloc: { Unmanaged<PictureRoom>.fromOpaque($0).release() },
+                                               getAscent: { Unmanaged<PictureRoom>.fromOpaque($0).takeUnretainedValue().h },
+                                               getDescent: { _ in 0 },
+                                               getWidth: { Unmanaged<PictureRoom>.fromOpaque($0).takeUnretainedValue().w })
+        var attributes: [NSAttributedString.Key: Any] = [NSAttributedString.Key(kCTFontAttributeName as String): font, Self.mark: NSNumber(value: attr(a)),
+                                                         Self.lift: NSNumber(value: h)]
+        if let delegate = CTRunDelegateCreate(&callbacks, Unmanaged.passRetained(PictureRoom(w: CGFloat(w), h: CGFloat(h))).toOpaque()) {
+            attributes[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
+        }
+        return NSAttributedString(string: "\u{FFFC}", attributes: attributes)
+    }
+
+    /// How much taller than `box` a line of `text` must be for the pictures in it, which stand on its baseline.
+    private func lift(_ text: NSAttributedString, _ range: NSRange, _ box: (h: Int, baseline: Int)) -> Int {
+        guard !inlinePictures.isEmpty else { return 0 }
+        var tallest = 0
+        text.enumerateAttribute(Self.lift, in: range) { value, _, _ in tallest = max(tallest, (value as? NSNumber)?.intValue ?? 0) }
+        return tallest == 0 ? 0 : max(0, tallest + Int(3 * scale) - box.baseline)
     }
 
     /// A line of code, coloured and styled as the editor does that line of the file: the same kinds, the same theme,
@@ -244,13 +322,21 @@ import Metal
     }
 
     /// A typeset line put on the page as a row: its glyphs where CoreText stood them, its stretches of one attribute.
-    private func place(_ line: CTLine, of text: NSString, whole: Bool = false, x: Int, y: Int, box: (h: Int, baseline: Int), size: CGFloat) {
+    private func place(_ line: CTLine, of text: NSString, cell: Int = -1, band: Int = 0, quiet: Bool = false, x: Int, y: Int, box: (h: Int, baseline: Int), size: CGFloat) {
         let firstMark = marks.count, firstSpan = spans.count
         for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { continue }
             let attributes = CTRunGetAttributes(run) as NSDictionary
             let index = (attributes[Self.mark] as? NSNumber)?.int32Value ?? 0
+            if attrs[Int(index)].picture >= 0 {   // a picture's place: the picture, standing on the baseline
+                var origin = CGPoint.zero
+                CTRunGetPositions(run, CFRange(location: 0, length: 1), &origin)
+                let shown = inlinePictures[attrs[Int(index)].picture], left = Int(origin.x.rounded())
+                pictures.append(Picture(x: x + left, y: y + box.baseline - shown.h, w: shown.w, h: shown.h, url: shown.url))
+                spans.append(Span(x: left, w: shown.w, attr: index))
+                continue
+            }
             guard let font = attributes[kCTFontAttributeName as String] else { continue }
             let fontIndex = prose.index(of: font as! CTFont)
             var glyphs = [CGGlyph](repeating: 0, count: count), places = [CGPoint](repeating: .zero, count: count)
@@ -263,11 +349,14 @@ import Metal
             else { spans.append(Span(x: left, w: w, attr: index)) }
         }
         let set = CTLineGetStringRange(line)
-        let range = whole ? NSRange(location: 0, length: text.length) : NSRange(location: min(set.location, text.length), length: min(set.length, max(0, text.length - set.location)))
+        let range = NSRange(location: min(set.location, text.length), length: min(set.length, max(0, text.length - set.location)))
         rows.append(Row(x: x, y: y, h: box.h, baseline: box.baseline, size: size, marks: firstMark..<marks.count, spans: firstSpan..<spans.count,
-                        line: line, string: text, range: range))
+                        line: line, string: text, range: range, cell: cell, band: band, quiet: quiet))
         for span in spans[firstSpan...] where attrs[Int(span.attr)].link >= 0 {
-            spots.append(Spot(x: x + span.x, y: y, w: span.w, h: box.h, link: attrs[Int(span.attr)].link))
+            let link = attrs[Int(span.attr)].link
+            spots.append(Spot(x: x + span.x, y: y, w: span.w, h: box.h, link: link))
+            // A footnote's mark: where the note's ↩ leads back to (the first of its marks).
+            if links[link].hasPrefix("#fn-"), slugs["fnref-" + links[link].dropFirst(4)] == nil { slugs["fnref-" + links[link].dropFirst(4)] = y }
         }
     }
 
@@ -279,9 +368,9 @@ import Metal
         var from = 0
         while from < text.length {
             let fits = anywhere ? CTTypesetterSuggestClusterBreak(setter, from, Double(width)) : CTTypesetterSuggestLineBreak(setter, from, Double(width))
-            let count = max(1, fits)
-            place(CTTypesetterCreateLine(setter, CFRange(location: from, length: count)), of: whole, x: x, y: y, box: box, size: size)
-            y += box.h
+            let count = max(1, fits), up = lift(text, NSRange(location: from, length: count), box)
+            place(CTTypesetterCreateLine(setter, CFRange(location: from, length: count)), of: whole, x: x, y: y, box: (box.h + up, box.baseline + up), size: size)
+            y += box.h + up
             from += count
         }
     }
@@ -313,7 +402,7 @@ import Metal
                 }
             case .paragraph(let content, _):
                 set(text(content, size: textSize, tone: tone), x: x, width: width, y: &y, box: body, size: textSize)
-            case .code(_, let lines, let at):
+            case .code(let language, let lines, let at):
                 let pad = Int(10 * scale), top = y
                 y += pad
                 // Its lines in the file: after the fence that opens it, or from its first line when it is only indented.
@@ -321,12 +410,44 @@ import Metal
                 let opener = source.flatMap { at < $0.count ? String(decoding: $0[at], as: UTF16.self).trimmingCharacters(in: .whitespaces) : nil } ?? ""
                 let first = opener.hasPrefix("```") || opener.hasPrefix("~~~") || opener == "---" ? at + 1 : at
                 let box = lineBox(codeFont(codeSize), spacing: CGFloat(Settings.lineSpacing))
+                if !language.isEmpty {   // its language, small in the top right corner; the code goes under it when its first line would run into it
+                    let size = (textSize * 0.75).rounded(), font = proseFont(size), small = lineBox(font, spacing: 1)
+                    let label = CTLineCreateWithAttributedString(piece(language, font, Attr(color: tinted(theme.fg, min(tone, 0x8C)))))
+                    let left = x + width - Int(8 * scale) - self.width(of: label)
+                    place(label, of: language as NSString, quiet: true, x: left, y: top + Int(4 * scale), box: small, size: size)
+                    if let line = lines.first, x + pad + self.width(of: CTLineCreateWithAttributedString(code(line, fileLine: first, tone: tone))) > left - Int(16 * scale) {
+                        y = max(y, top + Int(6 * scale) + small.h)
+                    }
+                }
                 for (k, line) in lines.enumerated() {
                     set(code(line, fileLine: first + k, tone: tone), x: x + pad, width: width - 2 * pad, y: &y, box: box, size: codeSize, anywhere: true)
                 }
                 if lines.isEmpty { y += box.h }
                 y += pad
                 grounds.append(Ground(x: x, y: top, w: width, h: y - top, color: band, round: true))
+            case .alert(let kind, let inner, _):   // a quote with a coloured bar, named in its colour
+                let top = y, inset = Int(14 * scale), color = tinted(alertColor(kind), tone)
+                set(piece(kind.title, proseFont(textSize, bold: true), Attr(color: color)), x: x + inset, width: width - inset, y: &y, box: body, size: textSize)
+                if !inner.isEmpty {
+                    y += gap / 3
+                    flow(inner, x: x + inset, width: width - inset, y: &y, tone: tone, depth: depth)
+                }
+                grounds.append(Ground(x: x, y: top, w: max(3, Int(3 * scale)), h: y - top, color: color))
+            case .footnotes(let notes, _):   // under a line, numbered as they were first referred to
+                y += gap / 2
+                grounds.append(Ground(x: x, y: y, w: width, h: hair, color: line))
+                y += hair + gap
+                let font = proseFont(textSize), dim = Attr(color: tinted(theme.fg, min(tone, 0x99)))
+                let markW = self.width(of: CTLineCreateWithAttributedString(piece("\(notes.count).", font, dim))) + Int(7 * scale)
+                for (k, note) in notes.enumerated() {
+                    if k > 0 { y += gap / 3 }
+                    slugs["fn-" + note.label] = y
+                    let mark = "\(k + 1).", set = CTLineCreateWithAttributedString(piece(mark, font, dim))
+                    place(set, of: mark as NSString, x: x + markW - Int(7 * scale) - self.width(of: set), y: y, box: body, size: textSize)
+                    let top = y
+                    flow(note.blocks, x: x + markW, width: width - markW, y: &y, tone: tone, depth: depth + 1, tight: true)
+                    if y == top { y += body.h }
+                }
             case .quote(let inner, _):
                 let top = y, inset = Int(14 * scale)
                 flow(inner, x: x + inset, width: width - inset, y: &y, tone: min(tone, 0xA6), depth: depth)
@@ -358,33 +479,67 @@ import Metal
         }
     }
 
-    /// A table as the CSV table is set (`TableLook`): the names on a band, hairlines between the cells, a cell's text
-    /// cut to its column with an ellipsis. Columns are as wide as what they hold, narrowed alike when the page is narrower.
+    /// A table as the CSV table is set (`TableLook`): the names on a band, hairlines between the cells. Its text is a
+    /// size smaller than the page's. A column is as wide as what it holds; when the page is narrower than the table,
+    /// the columns are narrowed and their text wrapped in the cell — nothing is cut.
     private func table(_ header: [[MarkdownInline]], _ alignment: [MarkdownAlignment], _ body: [[[MarkdownInline]]], x: Int, width: Int, y: inout Int, tone: UInt32) {
-        let font = proseFont(textSize), natural = lineBox(font, spacing: 1)
+        let size = max(9, textSize - 1), natural = lineBox(proseFont(size), spacing: 1.12)
         let look = TableLook(scale: scale, cellH: natural.h, theme: theme), pad = look.pad, hair = look.hair, columns = alignment.count
         guard columns > 0 else { return }
-        let all = [header.map { text($0, size: textSize, tone: tone, bold: true) }] + body.map { $0.map { text($0, size: textSize, tone: tone) } }
-        var lines = all.map { $0.map { CTLineCreateWithAttributedString($0) } }
-        var wide = [Int](repeating: Int(24 * scale), count: columns)
-        let most = Int(420 * scale)
-        for row in lines { for (k, line) in row.enumerated() where k < columns { wide[k] = max(wide[k], min(self.width(of: line), most)) } }
-        let room = max(columns * Int(30 * scale), width - columns * 2 * pad), total = wide.reduce(0, +)
-        if total > room { wide = wide.map { max(Int(24 * scale), $0 * room / total) } }
+        let all = [header.map { text($0, size: size, tone: tone, bold: true) }] + body.map { $0.map { text($0, size: size, tone: tone) } }
+        let least = Int(24 * scale), most = Int(420 * scale)
+        var wide = [Int](repeating: least, count: columns)
+        for row in all { for (k, cell) in row.enumerated() where k < columns { wide[k] = max(wide[k], min(self.width(of: CTLineCreateWithAttributedString(cell)), most)) } }
+        let room = max(columns * Int(30 * scale), width - columns * 2 * pad)
+        if wide.reduce(0, +) > room {
+            // Narrowed as a browser narrows them: no column under its longest word while there is room for that, and
+            // what is left over shared by how much more each would take.
+            var word = [Int](repeating: least, count: columns)
+            for row in all {
+                for (k, cell) in row.enumerated() where k < columns {
+                    let string = cell.string as NSString
+                    string.enumerateSubstrings(in: NSRange(location: 0, length: string.length), options: [.byWords, .substringNotRequired]) { _, range, _, _ in
+                        word[k] = max(word[k], min(wide[k], self.width(of: CTLineCreateWithAttributedString(cell.attributedSubstring(from: range))) + Int(2 * self.scale)))
+                    }
+                }
+            }
+            let floor = word.reduce(0, +)
+            if floor >= room { wide = word.map { max(least, $0 * room / floor) } }
+            else {
+                let more = max(1, zip(wide, word).reduce(0) { $0 + $1.0 - $1.1 }), spare = room - floor
+                wide = zip(wide, word).map { $1 + ($0 - $1) * spare / more }
+            }
+        }
         var edges = [x]
         for w in wide { edges.append(edges.last! + w + 2 * pad) }
         let top = y, right = edges.last!
-        grounds.append(Ground(x: x, y: y, w: right - x, h: look.headH, color: look.band))
-        for r in lines.indices {
-            let rowH = r == 0 ? look.headH : look.rowH
-            for k in lines[r].indices where k < columns {
-                if self.width(of: lines[r][k]) > wide[k] {   // cut to the column, an ellipsis at its end
-                    let ellipsis = CTLineCreateWithAttributedString(piece("…", font, Attr(color: tinted(theme.fg, tone))))
-                    lines[r][k] = CTLineCreateTruncatedLine(lines[r][k], Double(wide[k]), .end, ellipsis) ?? lines[r][k]
+        for r in all.indices {
+            // Every cell broken to its column: the row is as tall as its longest cell.
+            var cells = [(setter: CTTypesetter, breaks: [CFRange], ups: [Int])]()
+            for k in all[r].indices where k < columns {
+                let setter = CTTypesetterCreateWithAttributedString(all[r][k])
+                var breaks = [CFRange](), from = 0
+                while from < all[r][k].length {
+                    let count = max(1, CTTypesetterSuggestLineBreak(setter, from, Double(wide[k])))
+                    breaks.append(CFRange(location: from, length: count))
+                    from += count
                 }
-                let free = max(0, wide[k] - self.width(of: lines[r][k]))
-                let shift = alignment[k] == .right ? free : alignment[k] == .center ? free / 2 : 0
-                place(lines[r][k], of: all[r][k].string as NSString, whole: true, x: edges[k] + pad + shift, y: y + (rowH - natural.h) / 2, box: natural, size: textSize)
+                cells.append((setter, breaks, breaks.map { lift(all[r][k], NSRange(location: $0.location, length: $0.length), natural) }))
+            }
+            let base = r == 0 ? look.headH : look.rowH
+            let rowH = base - natural.h + max(natural.h, cells.map { $0.breaks.count * natural.h + $0.ups.reduce(0, +) }.max() ?? 0)
+            if r == 0 { grounds.append(Ground(x: x, y: y, w: right - x, h: rowH, color: look.band)) }
+            tallestRow = max(tallestRow, rowH)
+            for (k, cell) in cells.enumerated() {
+                let string = all[r][k].string as NSString
+                var down = (base - natural.h) / 2
+                for (n, range) in cell.breaks.enumerated() {
+                    let line = CTTypesetterCreateLine(cell.setter, range)
+                    let free = max(0, wide[k] - Int(CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)))
+                    let shift = alignment[k] == .right ? free : alignment[k] == .center ? free / 2 : 0
+                    place(line, of: string, cell: k, band: y, x: edges[k] + pad + shift, y: y + down, box: (natural.h + cell.ups[n], natural.baseline + cell.ups[n]), size: size)
+                    down += natural.h + cell.ups[n]
+                }
             }
             y += rowH
             grounds.append(Ground(x: x, y: y - hair, w: right - x, h: hair, color: r == 0 ? look.headRule : look.rule))
@@ -406,18 +561,54 @@ import Metal
         return (decoded.hasPrefix("/") ? URL(fileURLWithPath: decoded) : folder.appendingPathComponent(decoded)).standardizedFileURL
     }
 
+    /// The files named in the text, as found — the text changed, they are looked for again.
+    private var located = [String: String?]()
+
+    /// A file named in the text — "AGENTS.md", "~/x/y.md", "Sources/Page.swift:120:7" — where it is: beside the page,
+    /// or in a folder above it (agents name files from the repository's root). As a link to follow: the file's path,
+    /// and "#L120C7" for the place in it. nil — no such file.
+    private func locate(_ name: String) -> String? {
+        if let known = located[name] { return known }
+        var path = Substring(name), place = [Int]()
+        while place.count < 2, let colon = path.lastIndex(of: ":"), let n = Int(path[path.index(after: colon)...]) {
+            place.insert(n, at: 0)
+            path = path[..<colon]
+        }
+        var found: String?
+        let fm = FileManager.default
+        func file(_ url: URL) -> Bool { var folder: ObjCBool = false; return fm.fileExists(atPath: url.path, isDirectory: &folder) && !folder.boolValue }
+        if path.hasPrefix("/") || path.hasPrefix("~/") {
+            let url = URL(fileURLWithPath: (String(path) as NSString).expandingTildeInPath).standardizedFileURL
+            if file(url) { found = url.path }
+        } else {
+            var dir = folder
+            for _ in 0..<8 {
+                guard let here = dir else { break }
+                let url = here.appendingPathComponent(String(path)).standardizedFileURL
+                if file(url) { found = url.path; break }
+                if here.path == "/" { break }
+                dir = here.deletingLastPathComponent()
+            }
+        }
+        let link = found.map { $0 + (place.isEmpty ? "" : "#L\(place[0])" + (place.count > 1 ? "C\(place[1])" : "")) }
+        located[name] = .some(link)
+        return link
+    }
+
+    /// A picture's own size, in points; nil — none there that can be read. Known once a page has looked.
+    private func pictureSize(_ url: URL) -> NSSize? {
+        if let known = Self.sizes[url] { return known }
+        var size = NSImage(contentsOf: url).map(\.size)
+        if let s = size, s.width < 1 || s.height < 1 { size = nil }
+        Self.sizes[url] = .some(size)
+        return size
+    }
+
     /// A picture from beside the file, at its own size or narrowed to the page. One that is not there — or is on the
     /// web, which the page does not go to — is its alt text.
     private func picture(_ alt: String, _ path: String, x: Int, width: Int, y: inout Int, tone: UInt32) {
-        var size: NSSize?
         if let url = resolve(path) {
-            if let known = Self.sizes[url] { size = known }
-            else {
-                size = NSImage(contentsOf: url).map(\.size)
-                if let s = size, s.width < 1 || s.height < 1 { size = nil }
-                Self.sizes[url] = .some(size)
-            }
-            if let size {
+            if let size = pictureSize(url) {
                 let w = min(Int(size.width * scale), width), h = max(1, Int(size.height * CGFloat(w) / size.width))
                 pictures.append(Picture(x: x, y: y, w: w, h: h, url: url))
                 y += h
@@ -484,17 +675,19 @@ import Metal
             if g.round { inst.append(contentsOf: smoothFill(g.x, g.y - top, g.w, g.h, Int(6 * scale), g.color)) }
             else { rect(g.x, g.y, g.w, g.h, g.color) }
         }
-        // The rows in sight: they are in the order of their tops, the tallest a large heading.
+        // The rows in sight: they are in the order of their tops, the tallest a large heading — but for a table's,
+        // set cell after cell: within one of its rows a later cell's lines stand above an earlier cell's last.
+        let slack = max(Int(80 * scale), tallestRow)
         var first = 0, hi = rows.count
         while first < hi {
             let mid = (first + hi) / 2
-            if rows[mid].y < top - Int(80 * scale) { first = mid + 1 } else { hi = mid }
+            if rows[mid].y < top - slack { first = mid + 1 } else { hi = mid }
         }
         var glyphs = [Instance]()
         var n = first
-        while n < rows.count, rows[n].y < bottom {
+        while n < rows.count, rows[n].y < bottom + tallestRow {
             let r = rows[n], base = r.y - top + r.baseline
-            if let chosen, n >= chosen.lowerBound.row, n <= chosen.upperBound.row {
+            if let chosen, !r.quiet, n >= chosen.lowerBound.row, n <= chosen.upperBound.row {
                 let from = n == chosen.lowerBound.row ? offset(r, chosen.lowerBound.index) : 0
                 let to = n == chosen.upperBound.row ? offset(r, chosen.upperBound.index) : max(width(of: r.line), Int(r.size / 3))   // (an empty line chosen through still shows)
                 if to > from { inst.append(Instance(x: Float(r.x + from), y: Float(r.y - top), w: Float(to - from), h: Float(r.h), u: -1, v: 0, color: theme.selection)) }
@@ -506,12 +699,12 @@ import Metal
                     let up = Int((r.size * 0.92).rounded()), down = Int((r.size * 0.3).rounded()), side = Int(2 * scale)
                     inst.append(contentsOf: roundedFill(r.x + span.x - side, base - up - Int(scale), span.w + 2 * side, up + down + 2 * Int(scale), band, scale: scale))
                 }
-                if a.link >= 0 { glyphs.append(Instance(x: Float(r.x + span.x), y: Float(base + max(2, Int(r.size * 0.12))), w: Float(span.w), h: Float(thick), u: -1, v: 0, color: a.color)) }
+                if a.link >= 0, a.picture < 0, a.rise == 0 { glyphs.append(Instance(x: Float(r.x + span.x), y: Float(base + max(2, Int(r.size * 0.12))), w: Float(span.w), h: Float(thick), u: -1, v: 0, color: a.color)) }
                 if a.strike { glyphs.append(Instance(x: Float(r.x + span.x), y: Float(base - Int(r.size * 0.28)), w: Float(span.w), h: Float(thick), u: -1, v: 0, color: a.color)) }
             }
             for mark in marks[r.marks] {
                 guard let slot = prose.slot(font: mark.font, glyph: mark.glyph) else { continue }
-                glyphs.append(Instance(x: (Float(r.x) + mark.x).rounded() + slot.dx, y: Float(base) + slot.dy, w: slot.w, h: slot.h, u: slot.u, v: slot.v,
+                glyphs.append(Instance(x: (Float(r.x) + mark.x).rounded() + slot.dx, y: Float(base - attrs[Int(mark.attr)].rise) + slot.dy, w: slot.w, h: slot.h, u: slot.u, v: slot.v,
                                        color: slot.picture ? 0xFFFF_FFFF : attrs[Int(mark.attr)].color, pad: slot.picture ? 1 : 0))
             }
         }
@@ -538,7 +731,8 @@ import Metal
 
     func reveal(line: Int) {
         if laidOutW != viewW { compose() }
-        guard let found = anchors.last(where: { $0.line <= line }) ?? anchors.first else { return }
+        // The block written nearest above the line (the footnotes stand at the page's foot wherever they are written).
+        guard let found = anchors.filter({ $0.line <= line }).max(by: { $0.line < $1.line }) ?? anchors.first else { return }
         scrollY = found.y - Int(12 * scale)
         clampScroll()
         redraw()
@@ -598,7 +792,7 @@ import Metal
         guard !rows.isEmpty else { return nil }
         let y = p.y + scrollY
         var best = 0, score = Int.max
-        for (n, r) in rows.enumerated() where r.y < y + viewH && r.y + r.h > y - viewH {
+        for (n, r) in rows.enumerated() where !r.quiet && r.y < y + viewH && r.y + r.h > y - viewH {
             let dy = y < r.y ? r.y - y : y >= r.y + r.h ? y - (r.y + r.h) + 1 : 0
             let right = r.x + max(width(of: r.line), 1)
             let dx = p.x < r.x ? r.x - p.x : p.x > right ? p.x - right : 0
@@ -613,20 +807,23 @@ import Metal
     /// What is selected, as text: a paragraph's wrapped lines run on, a table's cells are tabs apart, blocks are lines apart.
     var selectedText: String {
         guard let chosen else { return "" }
-        var out = ""
-        for n in chosen.lowerBound.row...chosen.upperBound.row {
+        var out = "", above: Row?
+        for n in chosen.lowerBound.row...chosen.upperBound.row where !rows[n].quiet {
             let r = rows[n]
+            defer { above = r }
             let from = n == chosen.lowerBound.row ? max(chosen.lowerBound.index, r.range.location) : r.range.location
             let to = n == chosen.upperBound.row ? min(chosen.upperBound.index, NSMaxRange(r.range)) : NSMaxRange(r.range)
-            if n > chosen.lowerBound.row {
-                let above = rows[n - 1]
+            if let above {
                 if above.string === r.string, NSMaxRange(above.range) == r.range.location {}   // the same text, wrapped: no break of its own
+                else if r.cell > 0 { out += "\t" }                                           // the next cell of a table's row
+                else if r.cell == 0, above.cell >= 0 { out += "\n" }                          // the table's next row
                 else if above.y < r.y + r.h, r.y < above.y + above.h { out += "\t" }           // side by side: a table's cells, a list's mark
                 else { out += r.y - (above.y + above.h) > r.h / 2 ? "\n\n" : "\n" }
             }
             if to > from { out += r.string.substring(with: NSRange(location: from, length: to - from)) }
         }
-        return out.replacingOccurrences(of: "\u{2009}", with: "")   // (the air set round code in a line is the page's, not the text's)
+        // (the air set round code in a line is the page's, not the text's; a picture's place is not text)
+        return out.replacingOccurrences(of: "\u{2009}", with: "").replacingOccurrences(of: "\u{FFFC}", with: "")
     }
 
     @objc func copy(_ sender: Any?) {
@@ -755,8 +952,15 @@ import Metal
             return
         }
         guard let url = resolve(link) else { NSSound.beep(); return }
-        opened = url.path
-        owner?.onOpen?(url)
+        // "#L120", "#L120C7", GitHub's "#L120-L130": the line to go to.
+        var at: (line: Int, column: Int)?
+        if let hash = link.lastIndex(of: "#"), link[link.index(after: hash)...].hasPrefix("L") {
+            let numbers = link[link.index(hash, offsetBy: 2)...].split(whereSeparator: { !$0.isNumber }).map { Int($0) ?? 1 }
+            let column = link[hash...].contains("C") && numbers.count > 1 ? numbers[1] : 1
+            if let line = numbers.first { at = (line, column) }
+        }
+        opened = url.path + (at.map { ":\($0.line):\($0.column)" } ?? "")
+        owner?.onOpen?(url, at)
     }
 
     // MARK: Debug
@@ -808,10 +1012,18 @@ import Metal
             case .rule: return "rule"
             case .table(let header, _, let body, _): return "table \(header.count)x\(body.count)"
             case .image(let alt, _, _): return "image \(alt)"
+            case .alert(let kind, let inner, _): return "\(kind.rawValue) \(inner.count)"
+            case .footnotes(let notes, _): return "footnotes " + notes.map(\.label).joined(separator: ",")
             }
         }
         let bench = ProcessInfo.processInfo.environment["MODEST_PAGE_BENCH"] != nil ? " [build: " + debugBench() + " | again: " + debugBench() + "]" : ""
         return "\(blocks.count) blocks, \(rows.count) rows, text \(Int(Settings.pageSize)) pt\(bench), \(pictures.count) pictures, \(links.count) links, height \(contentH), top \(scrollY)"
             + (opened.isEmpty ? "" : ", opened \(opened)") + (chosen == nil ? "" : ", selected \(selectedText.debugDescription)") + " | " + blocks.prefix(12).map(name).joined(separator: " | ")
     }
+}
+
+/// A picture's place in a line, as CoreText asks for it: its width, and its height above the baseline.
+private final class PictureRoom: @unchecked Sendable {
+    let w: CGFloat, h: CGFloat
+    init(w: CGFloat, h: CGFloat) { self.w = w; self.h = h }
 }

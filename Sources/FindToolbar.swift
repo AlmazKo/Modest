@@ -5,6 +5,7 @@ private extension NSToolbarItem.Identifier {
     static let render = NSToolbarItem.Identifier("render")
     static let run = NSToolbarItem.Identifier("run")
     static let addRow = NSToolbarItem.Identifier("addrow")
+    static let picture = NSToolbarItem.Identifier("picture")
     static let treeOptions = NSToolbarItem.Identifier("treeOptions")
     static let scopes = NSToolbarItem.Identifier("scopes")
     static let sidebar = NSToolbarItem.Identifier("sidebar")   // ours, not the system's: its symbol comes a size too large
@@ -130,6 +131,63 @@ final class DiscItem: NSToolbarItem {
     let runItem = DiscItem(itemIdentifier: .run)
     /// Shown while a CSV file is a table: a new row under the cursor's.
     let addRowItem = DiscItem(itemIdentifier: .addRow)
+    /// Shown while a picture is: the whole of it or its real size, the chessboard under it, its pixels' grid — one island
+    /// of three, the last two staying pressed while they are on. (Zooming by steps is the View menu's and the keys'.)
+    private let pictureSwitches: NSSegmentedControl = {
+        let symbols = ["1.magnifyingglass", "checkerboard.rectangle", "grid", "info.circle"]
+        let labels = [String(localized: .pictureActualSize), String(localized: .pictureChessboard), String(localized: .pictureGrid), String(localized: .pictureInfo)]
+        let control = NSSegmentedControl(images: zip(symbols, labels).map { FindToolbar.symbol($0, $1, size: 11) ?? NSImage() }, trackingMode: .selectAny, target: nil, action: nil)
+        // The bar's own group sets each segment some 60 pt wide; these are as wide as the disc buttons beside them.
+        for (i, help) in [String(localized: .pictureFitHelp), String(localized: .pictureChessboardHelp), String(localized: .pictureGridHelp), String(localized: .pictureInfoHelp)].enumerated() {
+            control.setWidth(28, forSegment: i)
+            control.setToolTip(help, forSegment: i)
+        }
+        return control
+    }()
+    private lazy var pictureItem: NSToolbarItem = {
+        let item = NSToolbarItem(itemIdentifier: .picture)
+        pictureSwitches.target = self
+        pictureSwitches.action = #selector(pictureAction(_:))
+        item.view = pictureSwitches
+        item.label = String(localized: .pictureActualSize)
+        item.isHidden = true
+        return item
+    }()
+    private weak var picture: PictureCanvas?
+
+    /// Which of the three stood pressed when the picture's state was last put on them: a press is the one that differs.
+    /// (Not read against the picture itself — a switch set before the bar has built the item does not always take.)
+    private var picturePressed = [false, false, false, false]
+    private var pictureInfo: Popup.Drop?
+
+    @objc private func pictureAction(_ sender: NSSegmentedControl) {
+        guard let picture, let index = (0..<4).first(where: { sender.isSelected(forSegment: $0) != picturePressed[$0] }) else { return }
+        switch index {
+        case 0: picture.toggleFit()   // a press, not a switch: it does not stay in
+        case 1: picture.chessboard.toggle()
+        case 2: picture.grid.toggle()
+        default: showInfo(of: picture)
+        }
+        showPicture(picture)
+    }
+
+    /// The file's facts and metadata, dropped from the island; a second press takes them away.
+    private func showInfo(of picture: PictureCanvas) {
+        if let shown = pictureInfo, shown.isShown { shown.close(); return }
+        let drop = Popup.Drop(content: PictureInfoController(sections: PictureInfo.read(picture.url)))
+        drop.onClose = { [weak self, weak drop] in if self?.pictureInfo === drop { self?.pictureInfo = nil } }
+        pictureInfo = drop
+        drop.show(under: pictureSwitches.bounds, of: pictureSwitches, trailing: true)
+    }
+    var pictureInfoShown: Bool { pictureInfo?.isShown == true }
+
+    /// Debug: what a press on one of the three does — "picturefit", "picturechess", "picturegrid", "pictureinfo".
+    func pressPicture(_ name: String) {
+        guard let index = ["picturefit", "picturechess", "picturegrid", "pictureinfo"].firstIndex(of: name) else { return }
+        pictureSwitches.setSelected(!pictureSwitches.isSelected(forSegment: index), forSegment: index)
+        pictureAction(pictureSwitches)
+    }
+
     // Over the sidebar, beside its toggle: expand or collapse the selected folder, and what the rows show.
     // Plain items side by side, not a group: the toolbar puts neighbours on one island, with no rule between them.
     private let counter = NSTextField(labelWithString: "")
@@ -252,7 +310,25 @@ final class DiscItem: NSToolbarItem {
     // MARK: NSToolbarDelegate
 
     /// The buttons are `DiscItem`s, an island each: no spaces between them, the bar's own would set them a button's width apart.
-    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .render, .outline, .search] }
+    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .picture, .render, .outline, .search] }
+
+    /// The picture's buttons, there while a picture is shown, and what they say of it: the two switches pressed while on,
+    /// the first showing what a press of it gives — the real size, or the whole picture.
+    func showPicture(_ picture: PictureCanvas?) {
+        self.picture = picture
+        pictureItem.isHidden = picture == nil
+        guard let picture else { return }
+        _ = pictureItem
+        pictureSwitches.setSelected(false, forSegment: 0)
+        pictureSwitches.setSelected(picture.chessboard, forSegment: 1)
+        pictureSwitches.setSelected(picture.grid, forSegment: 2)
+        pictureSwitches.setSelected(false, forSegment: 3)
+        picturePressed = (0..<4).map { pictureSwitches.isSelected(forSegment: $0) }
+        let actual = picture.offersActualSize, label = actual ? String(localized: .pictureActualSize) : String(localized: .pictureFit)
+        if pictureSwitches.image(forSegment: 0)?.accessibilityDescription != label {
+            pictureSwitches.setImage(FindToolbar.symbol(actual ? "1.magnifyingglass" : "arrow.down.right.and.arrow.up.left", label, size: 11), forSegment: 0)
+        }
+    }
 
     /// Markup's angle brackets, struck out while Markdown is shown without its markup, whole while it is shown as written.
     /// The file on screen is CSV or TSV: the button is a table's, filled while the table is shown.
@@ -310,7 +386,7 @@ final class DiscItem: NSToolbarItem {
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { order }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        FindToolbar.sidebarItems + [.tabs, .flexibleSpace, .errors, .space, .run, .addRow, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
+        FindToolbar.sidebarItems + [.tabs, .flexibleSpace, .errors, .space, .run, .addRow, .picture, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -319,6 +395,7 @@ final class DiscItem: NSToolbarItem {
         case .render: return renderItem
         case .run: return runItem
         case .addRow: return addRowItem
+        case .picture: return pictureItem
         case .sidebar:
             let item = NSToolbarItem(itemIdentifier: .sidebar)
             item.image = FindToolbar.symbol("sidebar.left", String(localized: .commandToggleSidebar), size: 10.5)

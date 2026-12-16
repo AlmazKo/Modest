@@ -131,6 +131,9 @@ Block is checked in this order; first match wins.
 - **Heading `#`…`######`**: space or end of line after hashes (`#hashtag` is a paragraph). Trailing `#`, separated by space, are discarded.
 - **Thematic break**: three or more identical `-`, `*`, or `_`, with optional spaces between them.
 - **Blockquote** `>`: contains any blocks, including nested blockquotes. A paragraph continues with a line without `>`.
+- **Alert** (GitHub): a blockquote whose first line is `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`, alone on it, any case. Any other `[!…]`, or text after it on the line, leaves an ordinary quote.
+- **Reference link definition** `[label]: address "title"` (address may be in `<…>`, title in `"…"`, `'…'` or `(…)`): not on the page; the links that name it take its address. Labels match ignoring case and runs of white space; of two with the same label, the first counts. A definition stands only where a paragraph cannot go on — at the start, after a blank line, a heading, a rule or another definition — and not in fenced code; inside a quote or list it stays text.
+- **Footnote definition** `[^label]: text`: not where it is written. Its text goes on in lines indented by four, with blank lines between paragraphs, and lazily in the next unindented lines of its paragraph. The notes referred to stand at the page's foot, under a line, numbered in the order they are first referred to (a note's own text may refer to another, numbered after); each ends with ↩, a link back to its first mark. A note never referred to is not shown.
 - **List**: markers `-`, `*`, `+`, or a number (up to 9 digits) with `.` or `)`.
   - One list continues as long as indent and type (unordered or ordered) match; changing `-` to `*` or `+` does not break the list. Empty lines between items are also allowed.
   - An ordered list starts with the first item's number and counts automatically: `7.`, `8.` → 7, 8; numbers of other items are ignored. The `)` sign is displayed as a dot.
@@ -149,21 +152,26 @@ Block is checked in this order; first match wins.
 - **Strikethrough**: `~~…~~`; a single `~` is text.
 - **Inline code**: a sequence of backticks is closed by a sequence of the same length; one space is stripped from each edge; markup inside is not parsed. An unclosed backtick is text.
 - **Escaping**: `\` before an ASCII punctuation mark yields the literal character.
-- **Entities**: only `&amp;` `&lt;` `&gt;` `&quot;` `&apos;` `&nbsp;` `&copy;` `&mdash;` `&ndash;` `&hellip;` `&#39;`; others remain as written.
+- **Character references**: every named one of HTML5 (2125, `MarkdownEntities`) and numbered ones, decimal `&#8212;` (up to 7 digits) and hex `&#x1F600;` (up to 6); `&#0;`, a surrogate or beyond Unicode give U+FFFD. An unknown name stays as written. Not in code.
 - **Line breaks**: `<br>`, `<br/>`, `<br />`.
 - **Links**: `[text](url "title")` — text is parsed as a string (bold inside works), brackets in it are paired, title is discarded, address can be taken in `<…>`. `<http://…>`, `<https://…>`, `<mailto:…>` and address `http(s)://`, written in text, are self-references; trailing `.,;:!?)` of the written address are not included.
-- **Inline image** `![alt](path)` is not rendered: at its place “🖼 alt” as a link to the file.
+- **Files named as agents name them** are links when the file is there:
+  - `@path` — Claude Code's import (`@AGENTS.md`, `@~/dotfiles/a.md`): at a word's start, with a dot or a slash in it; `me@x.io` and `@alex` are text.
+  - `path:line` and `path:line:column` in prose (`Sources/Page.swift:120:7`, `main.swift:42`), and a path with a folder and an extension (`docs/spec/views.md`); a full stop after it is the sentence's.
+  - inline code that is wholly a file's name, with or without a line (`` `Page.swift:12` ``) — still set as code, in the link color.
+  - The file is looked for beside the page, then in each folder above it (up to eight; agents name files from the repository's root); `~/` and absolute paths as they are. A folder or a missing file leaves text. Followed, the file opens at that line and column, the line flashing (`EditorView.goTo`). Inside a link's text nothing is looked for.
+- **Reference links**: `[text][label]`, `[text][]` and `[text]` take the address of a definition with that label (for the last two — the text). `![alt][label]` is a picture by reference. Without such a definition they stay text.
+- **Footnote mark** `[^label]`: its number, smaller and raised, in the link color, without underline; a click goes to the note. Every mark of the same note has its number. Without a definition — text.
+- **Picture in a line** `![alt](path)`: a picture beside the file is set in the line at its own size (no wider than the column), standing on the baseline; the line grows as tall as it needs. In a link's text (`[![badge](b.svg)](url)`) it is a link to `url`, without underline. One on the web or missing is “🖼 alt”, a link to the link's address or else to the picture.
+- **HTML** is not laid out: tags and comments stay as written, colored as code — tag names and brackets like the editor's keywords, attribute names like its metadata, values like strings, comments like comments. A tag is `<name …>`, `</name>`, `<name/>` with attributes after a space; `a < b` and `<3` are text. Only `<br>` breaks the line.
 
 ## Page: what is missing
 
-Remains text as written:
+- HTML is not laid out (it is colored, see above); `<details>` does not fold.
+- Emoji shortcodes `:rocket:`, math, Mermaid diagrams.
+- Definitions inside quotes and list items; a definition's title on the next line.
 
-- footnote links `[text][ref]` and their definitions `[ref]: …`;
-- footnotes `[^1]`;
-- HTML inline and in blocks (`<span>…</span>` visible with tags), except `<br>` and comments;
-- other entities, including numeric (except `&#39;`).
-
-Also missing: code block language label, text wrapping in table cells (only truncation), editing anything, loading images from the network, highlighting search results.
+Also missing: editing anything, loading images from the network, highlighting search results.
 
 ## Page: layout
 
@@ -172,18 +180,20 @@ Also missing: code block language label, text wrapping in table cells (only trun
 - **Text column width**: window minus 18 pt margins on each side and scrollbar space, but no wider than 55 text sizes (825 pt at 15) and no narrower than 240 pt. Column is flush left, not centered. Top 18 pt, bottom 40 pt.
 - **Spacing**: prose line — 1.32 font height; between blocks — 0.85 text size; between list items and blocks inside an item — one third of that; before heading (not first) — another two thirds.
 - **Headings**: bold, size multipliers h1 ×2, h2 ×1.5, h3 ×1.25, h4 ×1.1, h5 and h6 ×1 (h6 lighter). Under h1 and h2 — hairline across full width, like on GitHub.
-- **Code block**: fill with 6 pt rounded corners (`smoothFill`), 10 pt inner padding. Long line wraps anywhere, no horizontal scrolling. Tab — 4 spaces. Line spacing and ligatures — as in editor settings.
+- **Code block**: fill with 6 pt rounded corners (`smoothFill`), 10 pt inner padding. The language after the fence is a small faded label in the top right corner; when the first line would run within 16 pt of it, the code starts under it. The label is not selected or copied. Long line wraps anywhere, no horizontal scrolling. Tab — 4 spaces. Line spacing and ligatures — as in editor settings.
 - **Code colors** — same as these lines in the editor: `EditorView.kinds(ofLine:)` of the same file, same theme and styles. When file parsing finishes later, the page is repainted.
 - **Inline code**: stepped fill (`roundedFill`, 2 pt) no higher than letters, so adjacent lines do not merge; thin space on sides.
 - **Quote**: 3 pt left bar, 14 pt indent, faded text.
+- **Alert**: 3 pt bar and a bold title ("Note", "Tip", "Important", "Warning", "Caution") in GitHub's color for it, darker on a light page and lighter on a dark one (`alertColor`); its text is not faded.
+- **Footnotes**: a hairline across the column, then the notes as a numbered list at the page's size; a following ↩ or mark scrolls as a heading link does (12 pt above the place).
 - **List**: markers cycle by level `•`, `◦`, `▪`; numbers aligned by dot; task is `☐` or `☑`, completed text is faded. Continuation aligns with item text.
-- **Table** — view `TableLook`, shared with CSV: bold header on a line, hairline borders. Column width matches widest content, 24 to 420 pt. If it doesn't fit the page, all columns shrink proportionally, cell text is truncated with ellipsis. Alignment follows the separator line.
+- **Table** — view `TableLook`, shared with CSV: bold header on a line, hairline borders. Its text is 1 pt smaller than the page's. Column width matches widest content, 24 to 420 pt. If the table doesn't fit the page, columns are narrowed as a browser narrows them — none under its longest word while there is room for that, the rest of the width shared by how much more each would take — and cell text wraps inside the cell; the row is as tall as its longest cell. Cell text is never cut. Copied, a wrapped cell is one piece: cells are tabs apart, rows are lines apart. Alignment follows the separator line.
 - **Line**: 2 px, with half spacing above and below.
 - **Block image**: path is relative to file folder (or absolute), `%20` is decoded, `#…` is discarded. Displayed at native size; if wider than page, shrinks proportionally; never enlarges. Format: any supported by `NSImage` (PNG, SVG…). Loaded off-main-thread; while loading, a gray rectangle of correct size is shown.
   - If file is missing, unreadable, or network address (`://`) — shows '🖼 alt' as link (if no alt, shows path).
   - For linked image `[![alt](path)](url)`, the image is shown; the address is ignored.
 
-For each view width, `PageCanvas.compose()` lays out the page in pixels from the top (`rows`, `grounds`, `pictures`, `spots`). CoreText (`CTTypesetter`) breaks lines and positions glyphs. Metal draws them. Each prose glyph has its own rectangle in `ProseAtlas`. Each image has its own texture at its display size (`GPU.Batch`).
+How it works: `PageCanvas.compose()` once per width lays out everything in pixels from top of page (`rows`, `grounds`, `pictures`, `spots`); breaks lines and places glyphs via CoreText (`CTTypesetter`), renders with Metal: prose glyphs are bitmaps in `ProseAtlas` (one rect per glyph), image is its own texture at display size (`GPU.Batch`).
 
 ## Page: selection and copying
 
@@ -205,6 +215,7 @@ How it works: selection is by layout lines (`Place`: line and its text character
 - `#name` — scrolls to this page's heading. Name is the heading text in lowercase, spaces → `-`, letters, digits, `-` and `_` remain. For duplicate headings, the last one wins.
 - `http://`, `https://`, `mailto:` — opened by the system (`NSWorkspace`).
 - The rest is a file path relative to the current file's folder: the window opens it via `open(_:)` (see [documents.md](documents.md)). Another scheme with `://` or a file without a folder is a signal.
+- `#L120`, `#L120C7` or GitHub's `#L120-L130` after a file's path opens it at that line (and column); the page's own file names lead there the same way. In the dump `opened <path>:<line>:<column>`.
 
 ## Page: size, scrolling, re-layout
 
@@ -212,7 +223,38 @@ How it works: selection is by layout lines (`Place`: line and its text character
 - **Scrolling**: gesture and wheel (`WheelAxis`), bar (`ScrollBar`), ↑/↓ — by one editor line, Page Up / Page Down — by screen minus two lines, start and end of document.
 - **Editor caret leads the page**: file structure, Find and Go to Line scroll to the block starting on this file line or earlier.
 - **Re-layout** — only when: different text, different view width, theme, font, screen scale or page size changed, new code colors arrived. Code recoloring is batched with a 0.15 s delay and skipped on pages without code.
-- **Cost.** The measured Markdown document took 15 ms to lay out. Drawing a frame took 0.1 ms. The renderer finds the first visible line by binary search and draws only visible lines.
+- **Cost**: layout longer than a frame — 15 ms per `AGENTS.md`; frame is 0.1 ms, containing only visible lines (first found by binary search).
+
+## Picture
+
+A picture file is shown as the picture in the editor's place (`PictureCanvas`, the same Metal renderer as the table and the page). It is for looking: nothing here changes the file.
+
+- **What counts as a picture** is decided by extension: `png`, `jpg`, `jpeg`, `gif`, `heic`, `heif`, `webp`, `tiff`, `tif`, `bmp`, `ico`, `icns`, `svg`. The system reads them (ImageIO; `NSImage` for SVG). There are no decoders or dependencies of our own. PDF is not opened.
+- **A raster file is not text**, so it has no document. The picture stands where an unreadable file's "not text" notice stands, over the current tab, and the tab takes the picture's name. The next picture or file from the tree takes the same place, so walking through pictures in the tree uses one tab. A picture has no tab of its own.
+- **A file with a picture's extension that cannot be read** shows the usual "not text" notice.
+- **SVG is text**: it opens in the editor as XML in its own tab. While "formatting" is on (the same button and `renderMarkdown` setting as Markdown and CSV), the picture stands in the editor's place; off, the source does. The picture is read from the file on disk, so unsaved edits are not in it.
+- **Reading is off the main thread**, and the picture is turned as its EXIF says. A GIF shows its first frame ("GIF (1/12)" in the status bar); there is no animation. An icon (`icns`, `ico`) shows its first image.
+- **Zoom** is screen pixels to one pixel of the picture; for SVG, 100% is a point of the drawing to a point of the screen.
+  - On opening the picture is **fitted** into the window with a 16 pt margin, and no larger than it is. A fitted picture follows the window's size.
+  - **Zoom In / Zoom Out** (View menu, the keymap's keys, `+` and `−` typed) step through 2, 5, 10, 25, 33, 50, 67, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200, 6400%.
+  - **Actual Size** (Zoom Reset, `1`) is 100%; `0` fits.
+  - **Pinch** and scrolling with ⌘ zoom smoothly about the pointer, between 2% and 6400%.
+  - **Double-click** and the toolbar's middle button go between "fit" and 100%.
+  - A zoom of one's own stops the picture following the window until it is fitted again.
+- **Moving**: two-finger scrolling both ways, dragging with the mouse, arrows (40 pt), Page Up/Down and Space, and the shared scroll bars (`ScrollBar`) on the right and at the bottom. A picture smaller than the window stands in its middle. The picture takes the keyboard from the editor it replaced or on a click; shown by arrows walking the tree, it leaves the keys to the tree.
+- **Chessboard** under the clear parts: 8 pt squares from the picture's corner, moving with it. On by default (`Settings.pictureChessboard`); off, the page's colour is under the picture.
+- **Pixel grid** (`Settings.pictureGrid`, off): a line at every pixel's edge. Shown from 800%; below that it is not drawn.
+- Both toggles are remembered for the next pictures.
+- **Toolbar** while a picture is on screen: one island of four — "100% / fit" (the symbol shows what a press gives), chessboard, grid, info. Chessboard and grid stay pressed while they are on. There are no zoom buttons: stepping is the View menu's, the keys' and the gestures'.
+- **The formatting button** is shown for SVG only: a raster picture has no source to show, so over it the button is hidden, whatever the tab under the picture holds (line `@render` in the dump).
+- **Info** (ⓘ) drops a popup under the island (`Popup.Drop`, `PictureInfoController`) with everything known about the file; a second press, Esc or a click elsewhere closes it. The text is selectable, to copy from. It is read when the button is pressed (`PictureInfo.read`), not with the picture.
+  - **File**: name, kind, size (short and in bytes), folder, created, modified.
+  - **Image**: dimensions in pixels (and megapixels from 1 MP), resolution, color model, depth, alpha, color profile, orientation when turned; a GIF's frames and their time, an icon's sizes. For SVG — its size in points only.
+  - **Every metadata block the file carries**, as ImageIO reads it (Exif, TIFF, GPS, IPTC, PNG, JFIF, maker notes…): one section per block, rows by name, the format's names spelled in words ("ExposureTime" — "Exposure Time"). Nothing is chosen from or left out. Shutter time, aperture and focal length read as a camera's ("1/250 s", "f/2.8", "35 mm"); GPS gets a "Place" row with both coordinates, a link: a click opens that point in Apple Maps with a pin (`maps://?ll=…&q=…`, south and west below zero; a debug run opens nothing, `@info` shows the address after `->`); binary values show their size; lists and nested blocks longer than 300 characters are cut.
+- **Status bar**: the size in pixels ("1920 × 1080"), then the format and the zoom ("PNG, 100%").
+- Save, while a picture or a notice stands in the editor's place, beeps: the document under them is not what is on screen.
+
+How it works: the renderer draws a picture texel for texel and does not scale it, so the part in sight at the current zoom (with a quarter of the window more on each side) is set into a texture — a `Tile` — by CoreGraphics; a new one is made when the zoom changes or the view leaves it. Above its real size a picture is not smoothed: its pixels are what is looked at. The texture is at most about 2.25 times the window's area however large the picture; the decoded picture itself is in memory whole while it is shown (8000 × 6000 is about 190 MB).
 
 ## Verification
 
@@ -222,3 +264,4 @@ How it works: selection is by layout lines (`Place`: line and its text character
 - Status bar — `-statusBar YES` and line `@status`.
 - Tests without window: `Tests/SheetTests.swift`, `Tests/MarkdownBlocksTests.swift`.
 - Hooks invoke actions, not clicks: they do not check for drag, right-click, ⌥-click, or keys.
+- Picture, line `@picture`: size, format, zoom, `fit`, `chessboard`, `grid`, where the picture stands and the texture's size. Steps: `picture:in|out|actual|fit|toggle|chess|grid`, `picture:zoom:N` (percent), `picture:pan:dx:dy`, `toolbarpress:picturefit|picturechess|picturegrid|pictureinfo`. Line `@info`: the info's sections and rows (`shown` — the popup is open). Snapshot — `<png>.picture.png`. The steps do not write the chessboard and grid to the settings.

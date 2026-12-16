@@ -1,6 +1,6 @@
 # Specification test coverage
 
-The suite includes 318 XCTest cases in `Tests/`, 123 integration tests in `scripts/test-integration.py`, and seven pixel test scenes in `scripts/test-render.py`. The integration tests drive the app with `MODEST_DO` and read its state with `MODEST_DUMP`. The pixel tests cover the editor, Markdown page, and table. Run the full suite with `scripts/test.sh`. A rule counts as covered only when a test checks its result.
+The suite includes 339 XCTest cases in `Tests/`, 138 integration tests in `scripts/test-integration.py`, and seven pixel test scenes in `scripts/test-render.py`. The integration tests drive the app with `MODEST_DO` and read its state with `MODEST_DUMP`. The pixel tests cover the editor, Markdown page, and table. Run the full suite with `scripts/test.sh`. A rule counts as covered only when a test checks its result.
 
 The table records a review on December 15, 2026. At that point there were 201 unit tests, 68 integration tests, and six pixel scenes. The percentages are estimates from that review. The next section lists coverage added afterward.
 
@@ -22,10 +22,11 @@ The table records a review on December 15, 2026. At that point there were 201 un
 - **Indent and Line Comment** — `IndentTests`: step and tabs per file, language convention, marker position, removal, Markdown.
 - **Run** — `RunnerTests` and `RunTests`: command, quotes, `package.json`, Makefile, `.command`, save before run.
 - **Table** — `SheetTests`: CRLF through all edits, uneven files, one undo step for clear and paste; `ViewTests`: view selection, write to file in cp1251 and CRLF, sort does not touch file, header via tab switch, search.
-- **Markdown page** — `ViewTests`: blocks, copy text, file links, anchor and network, size; keys do not change file. Pixel baselines `markdown` (page) and `table`.
+- **Markdown page** — `ViewTests`: blocks, copy text, file links, anchor and network, size; keys do not change file. `MarkdownBlocksTests`: reference links and their definitions, footnotes and their numbering, alerts, pictures in a line, character references, HTML tags' parts; files named as agents name them (`@path`, `path:line`, a file's name in code); `ViewTests`: such a file opened at its line, found in the folder above, a missing one left text; a footnote's link and ↩, a code label left out of a copy, a table's wrapped cells. Pixel baselines `markdown` (page) and `table`.
 - **Go to File** — `FileQueryTests`: word beginnings, adjacent letters, output order, folders, line and column.
 - **Session recovery** — `SessionTests`: tabs, folder, caret, lazy read of background tab, missing file.
 - **Questions** — `QuestionTests`: unsaved on tab close (Save, Don't Save, cancel, group close until first 'no'), Reload from Disk, Reopen with Encoding, Save in UTF-8, cancel Convert, Go to Line, trash, table lines; `DocumentTests`: Overwrite and Recreate. Became possible after moving questions from `NSAlert` to `Popup.Question` with answers from `MODEST_ANSWER`.
+- **Pictures** — `PictureInfoTests`: the file's, the image's and the camera's rows, names in words, values as text; `PictureTests`: the info line and its popup, the formatting button for SVG only, fitting and zoom steps, actual size and fit, chessboard and grid, panning and a texture of only what is in sight, one tab while walking the tree, the tree's arrows staying the tree's, an unreadable file, SVG as a picture and as text.
 - **Block guide and tag pair** — `GuideTests`: YAML and Python by indent, JSON between braces, XML and HTML by tags (including no indent and single line), Swift, CSS, Ruby, absence in prose (lines `@guide` and `@pair` in dump).
 - **Tree** — `TreeHeadTests`: `@treehead`, ↑ and ↩, root, ± mode. `AliasTests`: YAML aliases.
 

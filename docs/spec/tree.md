@@ -151,7 +151,7 @@ Implementation: `clicked`, `doubleClicked`, `outlineViewSelectionDidChange` → 
 Typing in the tree searches names among visible lines — in expanded folders, not folded ones. Like speed search in IDEA.
 
 - **Query** — up to 24 characters; typed without ⌘, ⌃, ⌥; space is not accepted as the first character. It is shown in a frame above the tree with a magnifying glass; if nothing is found, the query is red (same `NSColor.notFound` as in the search bar).
-- **Match**: query as a substring anywhere in the name, case- and diacritic-insensitive; otherwise letter-by-letter from word starts — `tgm` finds `TrailGuideMap`, `ab-c` — `ab-config`. For a collapsed line, its full path is searched.
+- **Match**: query as a substring anywhere in the name, case- and diacritic-insensitive; otherwise letter-by-letter from word starts — `ctm` finds `CopyTradingModule`, `ab-c` — `ab-config`. For a collapsed line, its full path is searched.
 - **Found parts** — black on yellow, same on the selected line and in dark theme.
 - **Selection** stays on its line if it matches, otherwise moves to the next matching line, and from the end to the first.
 - **↑ / ↓** — to the previous and next found line, without wrapping; files are not opened.

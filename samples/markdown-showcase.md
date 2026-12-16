@@ -161,7 +161,7 @@ A fence without a language: plain text,
 | Granite Pass Traverse | Sierra Nevada | 28.75 | very hard | Snow until July, `permit` needed |
 | 東山トレイル | Kyoto | 9.3 | easy | 紅葉 🍁 |
 
-A table too wide for the page — its columns narrow and the text is cut:
+A table too wide for the page — its columns narrow and the text wraps in its cells, never cut:
 
 | Key | Meaning | Default | Where it is read | Since | Remarks |
 |-----|---------|---------|------------------|-------|---------|
@@ -189,7 +189,7 @@ A picture that is a link:
 
 [![A Markdown file in the editor](../docs/images/markdown.png)](https://example.com/modest)
 
-A picture in the middle of a line stands as its name: ![the icon](../Resources/AppIcon.icns) and the text goes on.
+A picture in the middle of a line stands on it, as a badge does: ![build: passing](badge.svg) — and one that is a link, [![build: passing](badge.svg)](https://example.com/ci), and the text goes on.
 
 A picture that is not there: ![Missing picture](nowhere.png)
 
@@ -200,7 +200,7 @@ A picture on the web is not fetched — the page does not go to the network:
 ## Links
 
 - To a file beside this one: [sample.md](sample.md), [sample.json](sample.json)
-- To a file above: [the editor specification](../docs/spec/README.md), [the README](../README.md)
+- To a file above: [the rules for agents](../AGENTS.md), [the README](../README.md)
 - To a heading of this page: [back to Tables](#tables), [to the top](#markdown-showcase)
 - To the web: [example.com](https://example.com "with a title")
 - An address written out: https://example.com/a/b?c=d, and one in brackets: <https://example.com>
@@ -209,12 +209,45 @@ A picture on the web is not fetched — the page does not go to the network:
 
 ---
 
+## References, footnotes and alerts
+
+A reference link [like this][ref], one [named by its text][], and a [shortcut]. A footnote[^note], another[^long], and the first again[^note].
+
+[ref]: https://example.com/reference
+[named by its text]: https://example.com/named
+[Shortcut]: https://example.com/shortcut "Names are matched whatever their case"
+[^note]: The footnote's text — its ↩ leads back to where it was first referred to.
+[^long]: A footnote can hold more than a line,
+    indented under it,
+
+    and a second paragraph.
+
+> [!NOTE]
+> Useful information that users should know, even when skimming content.
+
+> [!TIP]
+> Helpful advice for doing things better or more easily.
+
+> [!IMPORTANT]
+> Key information users need to know to achieve their goal.
+
+> [!WARNING]
+> Urgent info that needs immediate user attention to avoid problems.
+
+> [!CAUTION]
+> Advises about risks or negative outcomes of certain actions.
+
+## Character references and HTML
+
+Named and numbered: &copy; &rarr; &hearts; &frac12; &#8212; &#x1F600; — and one that is no name stays as written: &bogus;.
+
+HTML is not laid out, only coloured as the editor colours it: press <kbd>⌘</kbd> <kbd>S</kbd>, or <span style="color:red">a span</span>, and <img src="badge.svg" width="40" alt="x"/>.
+
+<p align="center">
+  <b>A block of HTML</b> stays its text as well.
+</p>
+
 ## Edge cases
-
-Not Markdown the page knows, left as the text it is: a reference link [like this][ref], a footnote[^1], and <span style="color:red">inline HTML</span>.
-
-[ref]: https://example.com
-[^1]: The footnote's text.
 
 <!-- A comment: not on the page. -->
 

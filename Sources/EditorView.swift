@@ -142,7 +142,9 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     var separator: UInt16?
     var sheetHasHeader = true   // the table's "first row is header", kept here: the table is made anew with every tab shown
     /// The file has a rendered look besides the written one: Markdown without its markup, CSV as a table.
-    var hasRendering: Bool { highlighter.language == .markdown || separator != nil }
+    /// The file is a picture written as text (SVG): shown as the picture while rendering is on.
+    var rendersPicture = false
+    var hasRendering: Bool { highlighter.language == .markdown || separator != nil || rendersPicture }
 
     /// A change made from outside the text — a cell of the table: one step of undo, as if typed.
     /// Several changes made from outside as one: a single Undo takes them all back (a table's paste is a cell at a time).

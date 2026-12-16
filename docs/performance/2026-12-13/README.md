@@ -3,7 +3,7 @@
 [Six-editor benchmark with charts for launch time, CPU and memory](editor-matrix.md)
 
 Apple M5 Max, macOS 27.2.1, Release, warm local filesystem. Compare c09e545
-with the tab-management build measured in after.csv. Each build ran three fresh processes
+with the tab change in this commit. Each build ran three fresh processes
 per case, baseline first. Some runs overlapped builds and tests. Use the
 large repeatable differences to prioritize work. Small timing changes are noisy.
 

@@ -1,6 +1,6 @@
 # Idle Modest on Apple M5 Max
 
-macOS 27.2.1, Release, portable startup v1. [Reproduction](../../../../scripts/benchmark/README.md#idle-cpu-and-threads). Compare [bd6bcad](before.csv) with the [build containing the caret changes](after.csv). Each background-only scenario starts fresh, waits about 6.5 seconds and samples for six seconds per state. One document is 935 B of JSON. Two adds 1,599 B of plain text and leaves JSON selected. Empty starts without file arguments.
+macOS 27.2.1, Release, portable startup v1. [Reproduction](../../../../scripts/benchmark/README.md#idle-cpu-and-threads). Compare [bd6bcad](before.csv) with the [caret changes](after.csv) in this commit. Each background-only scenario starts fresh, waits about 6.5 seconds and samples for six seconds per state. One document is 935 B of JSON. Two adds 1,599 B of plain text and leaves JSON selected. Empty starts without file arguments.
 
 ## Reading the counters
 

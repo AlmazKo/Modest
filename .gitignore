@@ -9,8 +9,5 @@ Vendor/
 # Local benchmark inputs and session archives
 /scripts/benchmark/fixtures/private/
 
-# Local editor configuration
-.idea/
-
 # Local release tooling
 release.sh

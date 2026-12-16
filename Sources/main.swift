@@ -307,12 +307,14 @@ import AppKit
                 } else if step == "folderup" {
                     showEnclosingFolder(nil)
                 } else if step.hasPrefix("toolbarpress:") {   // "toolbarpress:render": that button's own press, without the mouse
+                    if step.dropFirst(13).hasPrefix("picture") { find?.pressPicture(String(step.dropFirst(13))) }   // (the picture's three are one item)
                     (window.toolbar?.items.first { $0.itemIdentifier.rawValue == String(step.dropFirst(13)) } as? DiscItem)?.press()
                 } else if step.hasPrefix("cell:") {   // "cell:2:3:text": the table's row 2, column 3 becomes that
                     let p = step.dropFirst(5).split(separator: ":", maxSplits: 2).map(String.init)
                     if p.count == 3, let r = Int(p[0]), let c = Int(p[1]) { sheet?.set(row: r - 1, column: c - 1, to: p[2]) }
                 } else if step.hasPrefix("tablesort:") {   // a click on that column's header (0: the line numbers)
                     sheet?.sort(column: (Int(step.dropFirst(10)) ?? 1) - 1)
+                } else if step.hasPrefix("picture:") { picture?.debug(String(step.dropFirst(8)))   // "picture:in", "out", "actual", "fit", "chess", "grid", "zoom:800", "pan:40:0"
                 } else if step.hasPrefix("pageline:") { page?.canvas.debugScroll(toLine: (Int(step.dropFirst(9)) ?? 1) - 1)   // the page scrolled to what that line of the file became
                 } else if step.hasPrefix("pageselect:") {   // "pageselect:2:0:4:9": from row 2's first character to row 4's tenth; "pageselect:all"
                     let p = step.dropFirst(11).split(separator: ":").compactMap { Int($0) }
@@ -397,6 +399,9 @@ import AppKit
                     if let image = page?.canvas.snapshot() {   // the page a Markdown file is shown as
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".page.png"))
                     }
+                    if let image = picture?.snapshot() {   // a picture file, as it is shown
+                        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".picture.png"))
+                    }
                     if let image = sheet?.canvas.snapshot() {   // the table a CSV file is shown as: the same renderer, its own layer
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".table.png"))
                     }
@@ -415,7 +420,7 @@ import AppKit
                     case .light(let code): languageName = code.rawValue + "-light"
                     case .code(let code): languageName = code.rawValue
                     }
-                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@page \(page?.summary ?? "off")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
+                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@page \(page?.summary ?? "off")\n@picture \(picture?.summary ?? "off")\(picture.map { "\n@info " + (find?.pictureInfoShown == true ? "shown " : "") + PictureInfo.summary(PictureInfo.read($0.url)) } ?? "")\n@render \(find?.renderItem.isHidden == false ? "button" : "no button")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
                     var menu = ""
                     for item in NSApp.mainMenu?.item(withTitle: String(localized: .menuFile))?.submenu?.items ?? [] where !item.isSeparatorItem {
                         let s = Shortcut.display(key: item.keyEquivalent, modifiers: item.keyEquivalentModifierMask)
@@ -550,7 +555,7 @@ import AppKit
         find.addRowItem.target = self
         find.addRowItem.isHidden = sheet == nil
         showRunnable()
-        find.renderItem.isHidden = !editor.hasRendering
+        find.renderItem.isHidden = !offersRendering
         find.onShown = { [weak self, weak find] shown in self?.root.strip = shown ? find?.strip : nil }
         let frame = window.frame, before = window.contentLayoutRect.height
         window.toolbarStyle = .unifiedCompact   // the lower of the two heights the system has for a bar that shares the title's row
@@ -777,6 +782,7 @@ import AppKit
     /// The table a CSV or TSV file is shown as while "rendered" is on, in the editor's place.
     private var sheet: Sheet?
     private var page: Page?   // a Markdown file shown as a page
+    private var picture: PictureCanvas?   // a picture file shown as the picture: in the notice's place, or — an SVG's — in the table's
     /// The text the table or the page was last read from: a buffer, and how many times it had been changed.
     /// `showSheet` comes with every change of the title — reading the text again each time made scrolling stutter.
     private var shownText: (buffer: ObjectIdentifier, edits: Int)?
@@ -792,6 +798,13 @@ import AppKit
     private func showSheet() {
         defer { find?.addRowItem.isHidden = sheet == nil }
         let shows = Settings.renderMarkdown && refused == nil && loading == nil
+        if shows, editor.rendersPicture, let file = url, !doc.vacant {   // an SVG: the picture it draws, read from the file as saved
+            sheet = nil; page = nil
+            if let picture, picture.url == file, root.table === picture { return }
+            root.table = showPicture(file)
+            return
+        }
+        if picture != nil, refused == nil { picture = nil; find?.showPicture(nil) }
         if shows, let separator = editor.separator {
             page = nil
             if let sheet, sheet.editor === editor, sheet.separator == separator { if !textIsShown() { sheet.changed() }; return }
@@ -808,7 +821,10 @@ import AppKit
             sheet = nil
             if let page, page.editor === editor { if !textIsShown() { page.changed() }; return }
             let made = Page(editor: editor, file: doc.shown)
-            made.onOpen = { [weak self] url in _ = self?.open(url) }
+            made.onOpen = { [weak self] url, at in
+                guard let self, self.open(url) else { return }
+                if let at { self.editor.goTo(line: at.line, column: at.column) }
+            }
             page = made
             _ = textIsShown()
             root.table = made.view
@@ -816,7 +832,7 @@ import AppKit
             updateStatus()
             return
         }
-        guard sheet != nil || page != nil else { return }
+        guard sheet != nil || page != nil || root.table != nil else { return }
         sheet = nil
         page = nil
         root.table = nil
@@ -1021,7 +1037,10 @@ import AppKit
 
     /// What stands in the editor's place: why a file is not shown, or that no file is open — or nothing, the editor itself.
     private func showNotice() {
-        if let file = doc.refused {
+        if let file = doc.refused, doc.refusedPicture {   // not text, but a picture: it is shown
+            if (root.notice as? PictureCanvas)?.url != file { root.notice = showPicture(file) }
+        } else if let file = doc.refused {
+            if picture != nil, root.notice === picture { picture = nil; find?.showPicture(nil) }
             if (root.notice as? NoticeView)?.url != file || (root.notice as? NoticeView)?.reason != doc.refusedReason {
                 root.notice = NoticeView(url: file, reason: doc.refusedReason)
             }
@@ -1039,13 +1058,43 @@ import AppKit
         } else if root.notice != nil {
             root.notice = nil
         }
+        if doc.refused == nil, let picture, root.table !== picture { self.picture = nil; find?.showPicture(nil) }
     }
+
+    /// A picture's view, with the toolbar's buttons and the status bar following it. A file that cannot be read as
+    /// a picture after all gets the notice that it is not text.
+    private func showPicture(_ file: URL) -> PictureCanvas {
+        let made = PictureCanvas(url: file)
+        made.onChange = { [weak self, weak made] in
+            guard let self, let made, self.picture === made else { return }
+            self.find?.showPicture(made)
+            self.updateStatus()
+        }
+        made.onFail = { [weak self, weak made] in
+            guard let self, let made, self.picture === made else { return }
+            self.picture = nil
+            self.find?.showPicture(nil)
+            if self.doc.refused == file { self.doc.refusedPicture = false; self.showNotice() } else if self.root.table === made { self.root.table = nil }
+        }
+        picture = made
+        find?.showPicture(made)
+        // The keys go to the picture only from the editor it took the place of: arrows walking the tree stay the tree's.
+        DispatchQueue.main.async { [weak self, weak made] in
+            guard let self, let made, let window = made.window, self.picture === made else { return }
+            let holder = window.firstResponder
+            if holder == nil || holder === window || holder === self.editor { window.makeFirstResponder(made) }
+        }
+        updateStatus()
+        return made
+    }
+
 
     /// Says in the editor's place why `file` is not shown; nil takes the notice away.
     private func refuse(_ file: URL?, because reason: String = "") {
         guard file != nil || refused != nil else { return }
         refused = file
         doc.refusedReason = reason
+        doc.refusedPicture = file.map { PictureCanvas.handles($0) && reason == String(localized: .fileNotText) } ?? false
         showNotice()
         tree?.select(file ?? url)
         updateTitle()
@@ -1247,6 +1296,10 @@ import AppKit
     /// What the status bar says about the tab on screen. Comes on every caret move: only cheap things here.
     private func updateStatus() {
         guard let bar = root.status else { return }
+        if let picture, picture.window != nil {
+            bar.show(total: picture.sizeStatus, position: picture.zoomStatus, encoding: "", warning: nil)
+            return
+        }
         let shown = !doc.vacant && refused == nil
         let total = sheet.map { String(localized: .statusRows($0.order.count)) + ", " + String(localized: .statusColumns($0.columns)) }
             ?? String(localized: .statusLines(editor.buffer.lines.count))
@@ -1275,15 +1328,20 @@ import AppKit
         }
     }
 
+    /// The file on screen has a rendered view and a source to go between. A raster picture or a notice over the tab has not,
+    /// whatever the document under it is.
+    private var offersRendering: Bool { refused == nil && editor.hasRendering }
+
     private func updateTitle() {
         showNotice()
         tree?.branch = branch
         window.title = doc.vacant ? folder?.lastPathComponent ?? "Modest" : doc.title
         find?.outlineItem.isHidden = editor.highlighter.language != .markdown
         editor.separator = Delimited.separator(for: doc.shown, first: editor.buffer.lines.isEmpty ? [] : editor.buffer.lines[0])
+        editor.rendersPicture = refused == nil && url?.pathExtension.lowercased() == "svg"
         showSheet()
         find?.rendersTable = editor.separator != nil
-        find?.renderItem.isHidden = !editor.hasRendering
+        find?.renderItem.isHidden = !offersRendering
         showRunnable()
         find?.showErrors(refused == nil ? editor.errorStatus : nil)   // the errors have a button of their own, and their list under it
         window.representedURL = doc.shown
@@ -1583,6 +1641,7 @@ import AppKit
 
     @discardableResult
     private func save(as newURL: URL? = nil) -> Bool {
+        guard refused == nil else { NSSound.beep(); return false }   // a notice or a picture stands there: the document under it is not what is on screen
         guard loading == nil else { NSSound.beep(); return false }   // what is in the editor is not the whole file yet
         guard !editor.inexact, !editor.fileReadOnly || (newURL != nil && newURL != url) else { NSSound.beep(); return false }   // its text would not give the file's bytes back
         var target = newURL ?? url
@@ -1772,7 +1831,7 @@ import AppKit
         case #selector(toggleInvisibles(_:)): item.state = Settings.showInvisibles ? .on : .off; return true
         case #selector(toggleMinimap(_:)): item.state = Settings.minimap ? .on : .off; return true
         case #selector(toggleStatusBar(_:)): item.state = Settings.statusBar ? .on : .off; return true
-        case #selector(toggleRenderMarkdown(_:)): item.state = Settings.renderMarkdown ? .on : .off; return editor.hasRendering
+        case #selector(toggleRenderMarkdown(_:)): item.state = Settings.renderMarkdown ? .on : .off; return offersRendering
         case #selector(toggleSyntaxErrors(_:)): item.state = Settings.syntaxErrors ? .on : .off; return true
         case #selector(toggleTreeGitMarks(_:)): item.state = Settings.treeGitMarks ? .on : .off; return true
         case #selector(toggleTreeHiddenFiles(_:)): item.state = Settings.treeHiddenFiles ? .on : .off; return true

@@ -171,6 +171,15 @@ enum Settings {
         get { d.object(forKey: "renderMarkdown") == nil || d.bool(forKey: "renderMarkdown") }
         set { d.set(newValue, forKey: "renderMarkdown"); notify() }
     }
+    /// A picture's clear parts on a chessboard (on unless switched off), and a grid of its pixels when it is zoomed far in.
+    static var pictureChessboard: Bool {
+        get { d.object(forKey: "pictureChessboard") == nil || d.bool(forKey: "pictureChessboard") }
+        set { d.set(newValue, forKey: "pictureChessboard") }
+    }
+    static var pictureGrid: Bool {
+        get { d.bool(forKey: "pictureGrid") }
+        set { d.set(newValue, forKey: "pictureGrid") }
+    }
     static var minimap: Bool {
         get { d.bool(forKey: "minimap") }
         set { d.set(newValue, forKey: "minimap"); notify() }

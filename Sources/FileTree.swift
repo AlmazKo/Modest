@@ -747,7 +747,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     func outlineViewItemDidCollapse(_ notification: Notification) { if !query.isEmpty { searchChanged(moving: false) } }
 
     /// Where `query` is in `name`: as one piece anywhere in it, or failing that letter by letter from the starts of
-    /// its words — "tgm" finds TrailGuideMap, "ab-c" ab-config. Case does not matter. Nil when it is not there.
+    /// its words — "ctm" finds CopyTradingModule, "ab-c" ab-config. Case does not matter. Nil when it is not there.
     static func match(_ name: String, _ query: String) -> [NSRange]? {
         let n = name as NSString
         let whole = n.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])

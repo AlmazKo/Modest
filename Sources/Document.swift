@@ -76,6 +76,8 @@ struct Stamp: Equatable {
     var committed: Data?                   // the file in HEAD, as last asked
     /// The file the notice is about; the document in the editor stays as it was underneath.
     var refused: URL?, refusedReason = ""
+    /// The file that is not text is a picture: shown as one, where the notice would say why it is not.
+    var refusedPicture = false
     /// The file whose start is on screen while the rest of it is read.
     var loading: URL?, loadRequest = 0
     /// Opened by walking the folder tree: the next file walked to takes this tab over, until it is edited or pinned.

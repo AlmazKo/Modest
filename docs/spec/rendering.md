@@ -183,7 +183,7 @@ Carets are the only element in the editor area not drawn by Metal: Core Animatio
 
 How it works: `build(onScreen: true)` calculates `caretFrames` in points, `updateCaret` lays out `caretLayers` as sublayers of `metalLayer`, `blink()` — `CAKeyframeAnimation`, `stopBlinking`, `focusChanged`.
 
-The system handles caret blinking without a timer. A blink does not rebuild text or request a drawable. See [editor commands](editor.md) for multiple carets.
+Why: blinking does not rebuild text and does not use a drawable — it is driven by the system, without a timer. Multiple carets and commands on them — [editor.md](editor.md).
 
 ## Themes and Settings
 
@@ -263,7 +263,7 @@ How it works: `Trace.mode`, `Trace.mark`, `Trace.sample` in `Trace.swift`.
 
 ## Verification
 
-See [testing](../testing.md) for the debug launch procedure and other test steps.
+General debug launch order and other steps — in `AGENTS.md`, section “Verification”.
 
 | What | How |
 |---|---|

@@ -4,10 +4,12 @@ import codecs
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import time
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("MODEST_TEST_APP", ROOT / "build/integration/Build/Products/Release/Modest.app/Contents/MacOS/Modest"))
@@ -819,6 +821,48 @@ class ViewTests(AppTestCase):
         _, meta = self.launch(path, steps="wait:300", args=("-renderMarkdown", "NO"))
         self.assertIn("@page off", meta)
 
+    def test_a_page_links_the_files_agents_name_and_opens_them_at_the_line(self):
+        self.fixture("notes/other.md", "The other.\n")
+        self.fixture("src/code.swift", "one\ntwo\nthree three\n")
+        path = self.fixture("notes/doc.md", "Read @other.md, `src/code.swift:3:4`, src/code.swift:2 and @missing.md, mail@x.io.\n")
+        args = ("-renderMarkdown", "YES")
+        _, meta = self.launch(path, steps="wait:400", args=args)
+        self.assertIn(" 3 links,", self.line(meta, "page"))                 # the missing one is text
+        text, meta = self.launch(path, steps="wait:400,pagelink:1,wait:400", args=args)
+        self.assertEqual(text, "The other.\n")
+        text, meta = self.launch(path, steps="wait:400,pagelink:2,wait:400", args=args)
+        self.assertEqual(text, "one\ntwo\nthree three\n")                  # found in the folder above the page's
+        self.assertTrue(meta.startswith("3:4 "), meta[:20])
+        _, meta = self.launch(path, steps="wait:400,pagelink:3,wait:400", args=args)
+        self.assertTrue(meta.startswith("2:1 "), meta[:20])
+
+    def test_a_page_footnote_leads_to_its_note_and_back_and_a_code_label_is_not_copied(self):
+        path = self.folder / "notes.md"
+        path.write_text("Said[^a] once.\n\n" + "Filler paragraph.\n\n" * 60 + "```swift\nlet x = 1\n```\n\n[^a]: The note.\n")
+        args = ("-renderMarkdown", "YES")
+        _, meta = self.launch(path, steps="wait:400,pagelink:1,wait:200", args=args)
+        page = self.line(meta, "page")
+        self.assertIn("opened #fn-a", page)
+        self.assertNotIn("top 0,", page)                                   # down at the page's foot
+        _, meta = self.launch(path, steps="wait:400,pagelink:1,wait:200,pagelink:2,wait:200", args=args)
+        self.assertRegex(self.line(meta, "page"), r"top [0-9]{1,2}, opened #fnref-a")   # and back up to where it was referred to
+        _, meta = self.launch(path, steps="wait:400,pageselect:all,wait:200", args=args)
+        chosen = self.line(meta, "page").split("selected ")[1]
+        self.assertIn("let x = 1", chosen)
+        self.assertNotIn("swift", chosen)                                  # the code's language label is not its text
+        self.assertIn("The note.", chosen)
+
+    def test_a_page_tables_cells_are_wrapped_and_never_cut(self):
+        long = "Rendered page with tables and highlighted code and a heading outline and links that lead somewhere"
+        path = self.folder / "wide.md"
+        path.write_text("| Workflow | One | Two | Three |\n|---|---|---|---|\n"
+                        f"| Read Markdown documents in the editor | {long} | {long} | {long} |\n| Last | a | b | c |\n")
+        _, meta = self.launch(path, steps="wait:400,pageselect:all,wait:200", args=("-renderMarkdown", "YES"))
+        page = self.line(meta, "page")
+        self.assertNotIn("…", page.split("selected ")[1])
+        self.assertIn(f"Read Markdown documents in the editor\\t{long}\\t{long}\\t{long}\\nLast\\ta\\tb\\tc", page)
+        self.assertRegex(page, r"\b(1[0-9]|[2-9][0-9]) rows")           # the long cells take several lines each
+
     def test_page_text_is_copied_as_it_reads(self):
         _, meta = self.page("pageselect:all,wait:100")
         copied = 'selected "Title\\n\\nSome text with code and a file, a site.\\n\\n☑\\tdone\\n☐\\topen\\n\\na\\tb\\n1\\t2\\n\\nSecond part\\n\\nup"'
@@ -1235,6 +1279,157 @@ class FindStripTests(AppTestCase):
         self.assertEqual(self.find(meta), " | ")
         _, meta = self.launch(steps="find,findtype:alpha,wait:100,esc,wait:100,find,wait:100")
         self.assertTrue(self.find(meta).startswith("alpha | "), self.find(meta))
+
+
+def png(width, height, pixel=lambda x, y: (200, 60, 40, 255)):
+    """A PNG file's bytes: RGBA, a pixel from `pixel(x, y)`."""
+    rows = b"".join(b"\0" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height))
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class PictureTests(AppTestCase):
+    """A picture file shown as the picture: its size and zoom, the chessboard and the grid, and what is not a picture after all."""
+    # (the toggles are remembered: every run starts from the same two, whatever the last one left)
+    BAR = ("-statusBar", "YES", "-pictureChessboard", "YES", "-pictureGrid", "NO")
+
+    def picture(self, meta):
+        return next(l for l in meta.splitlines() if l.startswith("@picture "))[9:]
+
+    def show(self, path, steps="wait:100", **more):
+        _, meta = self.launch(path, steps="wait:600," + steps + ",wait:300", args=more.pop("args", self.BAR), **more)
+        return meta
+
+    def test_a_picture_file_is_shown_whole_and_no_larger_than_it_is(self):
+        small = self.folder / "small.png"
+        small.write_bytes(png(40, 20))
+        meta = self.show(small)
+        self.assertTrue(self.picture(meta).startswith("40x20 PNG | 100% | fit | chessboard"), self.picture(meta))
+        self.assertIn("@status 40 × 20 | PNG, 100%", meta)
+        self.assertIn("@tabs [small.png]", meta)
+        large = self.folder / "large.png"
+        large.write_bytes(png(6000, 3000))
+        shown = self.picture(self.show(large))
+        self.assertTrue(shown.startswith("6000x3000 PNG | "), shown)
+        self.assertIn("| fit |", shown)
+        self.assertLess(float(shown.split(" | ")[1].rstrip("%")), 100)   # narrowed to the window
+
+    def test_zoom_steps_actual_size_and_fit(self):
+        path = self.folder / "p.png"
+        path.write_bytes(png(40, 20))
+        zoom = lambda steps: self.picture(self.show(path, steps)).split(" | ")[1]
+        self.assertEqual(zoom("picture:in"), "150%")
+        self.assertEqual(zoom("picture:in,picture:in"), "200%")
+        self.assertEqual(zoom("picture:out"), "67%")
+        self.assertEqual(zoom("picture:zoom:800,picture:actual"), "100%")
+        self.assertEqual(zoom("picture:zoom:999999"), "6400%")          # kept within the range
+        self.assertEqual(zoom("picture:zoom:0.001"), "2%")
+        shown = self.picture(self.show(path, "picture:zoom:800,picture:fit"))
+        self.assertIn("100% | fit", shown)
+        self.assertNotIn("| fit", self.picture(self.show(path, "picture:in")))   # a zoom of one's own no longer follows the window
+
+    def test_the_fit_button_goes_between_the_whole_picture_and_its_real_size(self):
+        path = self.folder / "large.png"
+        path.write_bytes(png(6000, 3000))
+        self.assertIn(" | 100% | ", self.picture(self.show(path, "picture:toggle")))
+        self.assertIn("| fit |", self.picture(self.show(path, "picture:toggle,picture:toggle")))
+        self.assertIn(" | 100% | ", self.picture(self.show(path, "toolbarpress:picturefit")))
+        small = self.fixture_png("s.png", 40, 20)
+        self.assertNotIn("chessboard", self.picture(self.show(small, "toolbarpress:picturechess")))
+        self.assertIn("grid", self.picture(self.show(small, "toolbarpress:picturegrid")))
+        self.assertIn("chessboard", self.picture(self.show(small, "toolbarpress:picturechess,toolbarpress:picturechess")))
+
+    def fixture_png(self, name, w, h):
+        path = self.folder / name
+        path.write_bytes(png(w, h))
+        return path
+
+    def test_chessboard_and_grid_are_switched_on_the_spot(self):
+        path = self.fixture_png("p.png", 6, 4)
+        self.assertIn("chessboard", self.picture(self.show(path)))
+        self.assertNotIn("chessboard", self.picture(self.show(path, "picture:chess")))
+        self.assertIn("grid (too small to show)", self.picture(self.show(path, "picture:grid")))
+        self.assertIn("| grid |", self.picture(self.show(path, "picture:zoom:1600,picture:grid")))
+        self.assertNotIn("grid", self.picture(self.show(path, "picture:zoom:1600")))
+
+    def test_a_zoomed_picture_is_panned_and_drawn_from_what_is_in_sight(self):
+        path = self.fixture_png("large.png", 6000, 3000)
+        shown = self.picture(self.show(path, "picture:actual,picture:pan:-99999:-99999,picture:pan:500:300"))
+        at = shown.split("at ")[1].split(" | ")[0]
+        self.assertEqual(at, "-500,-300")
+        w, h = map(int, shown.split("tile ")[1].split(" | ")[0].split("x"))
+        self.assertLess(w * h, 6000 * 3000 / 2)                         # not the whole picture: what the view shows, and a margin
+        self.assertEqual(self.picture(self.show(path, "picture:actual,picture:pan:-99999:-99999")).split("at ")[1].split(" | ")[0], "0,0")
+
+    def test_pictures_walked_through_in_the_tree_take_one_tab(self):
+        a, b = self.fixture_png("a.png", 10, 10), self.fixture_png("b.png", 30, 10)
+        _, meta = self.launch(steps=f"open:{self.folder},wait:400,tree:a.png,wait:500,tree:b.png,wait:600")
+        self.assertTrue(self.picture(meta).startswith("30x10 PNG"), self.picture(meta))
+        self.assertIn("@tabs [b.png]", meta)
+        text, meta = self.launch(steps=f"open:{self.folder},wait:400,tree:a.png,wait:500,tree:first.txt,wait:400")
+        self.assertEqual(text, "Alpha beta\r\nalpha\r\n")                # and a text file after it is the editor again
+        self.assertIn("@picture off", meta)
+
+    def test_arrows_in_the_tree_stay_the_trees_over_a_picture(self):
+        self.fixture_png("a.png", 10, 10), self.fixture_png("b.png", 30, 10)
+        walk = f"open:{self.folder},wait:400,tree:a.png,wait:500,treedo:focus,treedo:down,wait:600"
+        _, meta = self.launch(steps=walk)
+        self.assertTrue(self.picture(meta).startswith("30x10 PNG"), self.picture(meta))
+        self.assertNotIn("keys", self.picture(meta))                     # the picture shown did not take the keyboard
+        _, meta = self.launch(steps=walk + ",press:down,wait:600")
+        self.assertIn("@picture off", meta)                              # and the next arrow went on down the tree, to a text file
+        self.assertIn("keys", self.picture(self.show(self.fixture_png("c.png", 10, 10))))   # opened by itself, it has them
+
+    def test_info_tells_the_file_and_the_image(self):
+        meta = self.show(self.fixture_png("p.png", 6, 4))
+        info = next(l for l in meta.splitlines() if l.startswith("@info "))
+        self.assertIn("File: Name = p.png; Kind = PNG; Size = ", info)
+        self.assertIn("Image: Dimensions = 6 × 4 px", info)
+        self.assertIn(" | PNG: ", info)                                  # the file's own block of metadata, as it is
+        self.assertNotIn("@info shown", meta)
+        self.assertIn("@info shown ", self.show(self.folder / "p.png", steps="toolbarpress:pictureinfo"))
+        self.assertNotIn("@info shown", self.show(self.folder / "p.png", steps="toolbarpress:pictureinfo,toolbarpress:pictureinfo"))
+
+    def test_the_render_button_is_for_a_drawing_and_not_for_a_raster_picture(self):
+        note = self.folder / "note.md"
+        note.write_text("# Note\n")
+        self.fixture_png("b.png", 30, 10)
+        _, meta = self.launch(note, steps=f"open:{self.folder},wait:400,tree:b.png,wait:600")
+        self.assertTrue(self.picture(meta).startswith("30x10 PNG"), self.picture(meta))
+        self.assertIn("@render no button", meta)                         # though the tab under the picture is Markdown's
+        _, meta = self.launch(note, steps=f"open:{self.folder},wait:400,tree:b.png,wait:500,tree:note.md,wait:500")
+        self.assertIn("@render button", meta)
+        drawing = self.folder / "d.svg"
+        drawing.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>')
+        self.assertIn("@render button", self.show(drawing))
+
+    def test_a_file_that_is_no_picture_says_it_is_not_text(self):
+        path = self.folder / "broken.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\0garbage\0\0")
+        meta = self.show(path)
+        self.assertIn("@picture off", meta)
+        self.assertIn("@notice broken.png:", meta)
+
+    def test_typing_changes_nothing_and_the_file_is_as_it_was(self):
+        path = self.fixture_png("p.png", 40, 20)
+        before = path.read_bytes()
+        meta = self.show(path, "press:x,press:return,save")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn("@tabs [p.png]", meta)
+
+    SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="teal"/></svg>\n'
+
+    def test_svg_is_its_picture_while_rendering_is_on_and_its_text_otherwise(self):
+        path = self.fixture("mark.svg", self.SVG)
+        text, meta = self.launch(path, steps="wait:700", args=("-renderMarkdown", "YES"))
+        self.assertEqual(text, self.SVG)
+        shown = self.picture(meta)
+        self.assertRegex(shown, r"^(120x80|240x160) SVG \| 100% \| fit")   # a point of it to a point of the screen
+        _, meta = self.launch(path, steps="wait:700", args=("-renderMarkdown", "NO"))
+        self.assertIn("@picture off", meta)
+        self.assertIn("@language xml", meta)
 
 
 if __name__ == "__main__":
