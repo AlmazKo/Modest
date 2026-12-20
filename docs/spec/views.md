@@ -1,43 +1,48 @@
-# File views for CSV, TSV, and Markdown
+# File views
 
-Modest can show a CSV or TSV file as an editable table (`Sheet`) and a Markdown file as a read-only page (`Page`). Both use the text in the editor buffer. Editing a cell changes that text through the editor. The Metal renderer draws both views. The table uses `SheetCanvas` and the page uses `PageCanvas`. Both inherit from `MetalCanvas`.
+Modest shows CSV and TSV files as editable tables, Markdown as read-only pages, images as pictures and 3D files as interactive models. All four views use the Metal canvas. Cell edits change the underlying text through the editor.
 
 See the [editor](editor.md), [rendering and scrollbars](rendering.md), [syntax highlighting and the disabled inline Markdown mode](syntax.md) (`EditorView.inlineMarkdown`), [file tree](tree.md), [documents and encodings](documents.md), and [toolbar and popups](window.md).
 
 ## Mode Switching
 
-- **One setting for both views and all files**: `Settings.renderMarkdown` (defaults key `renderMarkdown`). The default is on.
+- **One setting for all text previews**: `Settings.renderMarkdown` (defaults key `renderMarkdown`). The default is on.
 - **Toggled by**: toolbar button `render` and View → **Render Markdown** menu item (checkmark = enabled; no default shortcut). Both call `toggleRenderMarkdown`: the setting flips, the button redraws, and the view changes immediately.
-- **Button and menu item exist only for files with something to show** (`EditorView.hasRendering`: Markdown language or detected CSV/TSV delimiter); for others, the button is hidden and the menu item is disabled.
+- **Button and menu item exist only for files with something to show** (`EditorView.hasRendering`: Markdown, CSV, TSV, SVG or a text model); for others, the button is hidden and the menu item is disabled.
 - **Button appearance depends on the file**: for CSV/TSV — `tablecells`, filled (`tablecells.fill`) while the table is shown; for Markdown — crossed-out markup angle brackets while the page is shown. Table tooltips: 'The file is shown as a table: click to see its text' / 'The file is shown as text: click to show it as a table'. Markdown tooltips remain from the previous mode ('…shown without its markup…').
 - **How Modest chooses the view** (`showSheet()`, called with each `updateTitle` and on switch):
-  - mode enabled, file not rejected (`refused == nil`) and fully loaded (`loading == nil`) — otherwise no view;
-  - editor has a delimiter (`editor.separator`) → table;
+  - the mode is enabled and the file is accepted (`refused == nil`).
+  - a text model begins importing immediately. Other previews wait for the full text (`loading == nil`).
+  - SVG opens its picture preview.
+  - editor has a table format (`editor.sheetFormat`) → table;
   - otherwise file language is Markdown and tab is not empty (`!doc.vacant`) → page;
   - otherwise view is removed, focus returns to the editor.
-- **Files larger than 1 MB are shown as text while loading**, and become a table or page after full load (`loading == nil`).
-- **The view lives as long as the same editor is on screen.** Switching tabs recreates the table or page: sorting, hidden columns, stretched widths, cell cursor, scroll position, and page selection are not preserved. Only 'first row is header' (`EditorView.sheetHasHeader`) survives tab switching.
+- **Files larger than 1 MB, except 3D previews, are shown as text while loading**, and switch to the selected preview after full load (`loading == nil`).
+- The table and page are recreated when switching tabs. The tab keeps its table format and header setting. For unchanged text and format it also restores the sort, hidden columns and selection. Widths and scroll position are restored with the same font. The Markdown page loses its selection and scroll position.
+- **Table to text** places one caret at the start of the active value, inside an opening quote. An existing caret inside the value keeps its exact position. The location follows the file record even after sorting. Missing fields map to the record end.
+- **Text to table** selects and reveals the field at the caret, including a hidden column or a continuation of a quoted field. A caret on a separator belongs to the field on its left. A header or final empty line leaves the table cursor alone.
 - **Focus**: the new view immediately receives focus (`focus()`). The editor underneath is hidden (`isHidden`), and focus given to the hidden editor moves to the view (`EditorView.focusProxy`, on the next event loop iteration).
 - **Text changed without view** (input in editor before switching, undo, re-reading from disk): `editor.onChange` calls `changed()` view — table recalculates columns and rows, page is re-parsed and laid out.
-- **Find** works on the editor buffer. The editor caret, moved by search, file structure, or Go to Line, drives the view: table sets cursor on cell (`Sheet.follow`), page scrolls to block of that line (`Page.reveal`). The table highlights search matches. The Markdown page scrolls to the result without highlighting it.
+- **Find** searches the visible text of a rendered Markdown page. In a CSV table it searches the editor buffer, moves the table cursor to the matching cell and highlights matches.
 - **Status bar**: left of position — “total count”: for table `N rows, M columns`, otherwise `N lines`. Position for table is written by `Sheet.positionStatus`, for page — by editor (its hidden caret).
 
 How it works: `AppDelegate.showSheet()` puts view in `RootView.table` (same rectangle as editor); `textIsShown()` remembers buffer and its edit counter (`buffer.edits`) from which view was read. Why: `showSheet` comes with each `updateTitle`, and page layout is longer than frame — re-reading on each call caused scroll janks.
 
 ## Table: what counts as a table
 
-- **TSV** — extension `.tsv` or `.tab`: separator is always tab.
-- **CSV** — extension `.csv`: separator is whichever of “comma, semicolon, tab” is most frequent in first line of file; on tie — in this order; none present — comma. Why: “CSV” from spreadsheets often uses semicolon. Separator is recalculated with each `updateTitle`; if changed — table is rebuilt.
-- Other extensions do not become tables.
-- **Table row — file line.** No line break inside quotes: such cell is split into two table rows.
-- **Quotes** (`Delimited`): separator inside `"…"` is part of cell (each `"` toggles “inside quotes”). Cell is read without surrounding quotes, `""` inside — single quote.
-- **Writing value** (`Delimited.written`): only value with separator, quote, or space/tab at edges is quoted; internal quotes are doubled; line break is replaced by space.
+- **Table Format** opens from the sliders in the toolbar or the header context menu. It changes how the current tab reads the same bytes. The toolbar menu includes **First Row Is Header**. In the header context menu this option appears once, directly below the format submenu. Closing the tab forgets the choices.
+- **Automatic** uses a tab for `.tsv` and `.tab`. For `.csv` it samples up to eight records in the first 32 lines and ignores punctuation inside quoted fields. It prefers a separator present in more records, then more occurrences, then comma, semicolon, tab and pipe in that order. Detection runs on load and on a format choice. Typing does not switch formats.
+- **Separator** can be set to comma, semicolon, tab or pipe for any of the three extensions. Other extensions do not become tables.
+- **Quote character** defaults to double quotes. Single quotes and **None** are also available. A quote opens at the start of a field. Two matching quotes inside it stand for one literal quote. With **None**, quotes are ordinary text.
+- **A row is one record.** Separators and newlines inside quotes belong to the value. The grid shows a newline as ↵. Row numbers identify the first physical line. Go to Line also accepts a continuation line. Row and column commands operate on whole records.
+- An unclosed quote makes the table read-only. The status bar and format menu show a warning. Fix it in the source or change the quote setting.
+- **Writing a value** quotes it when it contains a separator, quote, newline or surrounding whitespace. Embedded quotes are doubled. When quoting is disabled, an edit or paste requiring an embedded separator or newline is rejected as a whole.
 - **Empty line at end of file** (after last `\n`) is not counted as table row.
 
 ## Table: header, columns, widths
 
 - **First line of file — column names** (by default). Right-click on header → **First Row Is Header** disables this: first line becomes normal, columns are named `C1`, `C2`… (as in IDEA).
-- **Number of columns** — maximum number of cells among first 300 lines of file (minimum one). Cells to the right of this number in longer lines are not shown.
+- **Number of columns** uses the widest record in the file, with at least one column. Staged loads prepare the record index on the background queue.
 - **Column width** — the longest cell in the sample: the first 300 rows plus up to ~300 rows at equal intervals throughout the rest of the file. No less than 3 characters, no more than 48 characters; the header name adds 2 characters for the sort arrow. Why sample the whole file: in long files, numbers grow towards the end.
 - **Overflowing text** is truncated with an ellipsis (`TableLook.kept`); a tab in a cell is rendered as a space, wide characters and emojis occupy two cells.
 - **Custom width** is set by dragging the right edge of the column name (zone ±4 pt, cursor ↔; no less than 4 characters). Double-clicking the edge resets the width to fit the text. Changing the font resets all custom widths.
@@ -55,15 +60,16 @@ How it works: `AppDelegate.showSheet()` puts view in `RootView.table` (same rect
 
 ## Table: cell editing
 
-- **Open**: double-click, Return, or F2 (like in IDEA) — field with current value; typing a character on the cursor — field with that character instead of the value, caret at the end.
+- **Typing** replaces every selected visible cell with the same text. This works for a single cell, a rectangle, whole rows and whole columns. The grid previews the text as you type. Hidden columns stay unchanged. Esc cancels the entire entry and keeps the selection. One Undo restores the previous values.
+- **Double-click, Return or F2** opens a single cell with its existing value.
 - **Finish**: Return — save and move to the line below; Tab / ⇧Tab — save and move right / left; Esc — cancel. Clicking another cell, scrolling, sorting, or any command on the table saves the current entry.
-- **Write** — replaces a part of a file line via `EditorView.replace`: same undo, same dirty state and saving. If the value hasn't changed, no edit is made. Lines shorter than the required column are padded with delimiters up to it (`1` → `1,,x`).
+- **Write** — replaces the full field, possibly spanning several lines, via `EditorView.replace`: same undo, same dirty state and saving. If the value hasn't changed, no edit is made. Lines shorter than the required column are padded with delimiters up to it (`1` → `1,,x`).
 - **Delete / Forward Delete** clear selected cells, lines remain. If lines are selected entirely (by number or ⌘A) — this deletes lines with a confirmation prompt.
 - **Undo / Redo** (⌘Z / ⇧⌘Z) — editor undo; the open field closes without saving.
 - **Read-only file**: editing a cell, column name, duplication, moving, keyboard deletion, and column operations — signal; text doesn't change (editor rejects any write).
 - While the field is open, text changes from the table side aren't re-read.
 
-How it works: field — `NSTextField` over the cell, editor font, lives for typing seconds (`Sheet.open`); `put` → `write` → `editor.replace`, during its write the table sets `applying` to not accept it as foreign. One cell — one editor edit; clearing and inserting a range go per cell per edit, but as one undo step (`EditorView.asOneStep`): the cleared or inserted range is restored entirely.
+How it works: field — `NSTextField` over the cell, editor font, lives for typing seconds (`Sheet.open`); `put` → `write` → `editor.replace`, during its write the table sets `applying` to not accept it as foreign. Typing over a selection writes contiguous runs of file records from bottom to top so multiline edits leave subsequent offsets valid. A fill, clear or paste uses one undo group (`EditorView.asOneStep`).
 
 ## Table rows
 
@@ -89,6 +95,7 @@ Line commands are taken from the editor with the same selectors — keys come fr
 
 - **Click on column name** (like in IDEA): ascending → descending → as in file. Click on the corner (above line numbers) clears sorting. The sorted column name is bold, with an arrow ↑ or ↓.
 - **Sorting — view only** (`order`: table row → file row): no file row moves, left numbers remain file-based, cell editing goes to its file row.
+- Sorting keeps the selected records together when they still form a rectangle. If sorting splits the selection into disjoint runs, only the active cell remains selected. Dragging on a header does not start a cell selection.
 - **How comparison works**: if all non-empty values in the column are numbers (comma is treated as decimal point), then as numbers, empty ones first when ascending; otherwise as text, by `localizedStandardCompare` (like Finder). Equal items remain in file order.
 - After editing a cell, the row does not jump: order is recalculated on the next rebuild (adding a line, undo, editing from the side).
 - **Header menu** (right-click on column name):
@@ -105,8 +112,8 @@ How it works: inserting and deleting a column rewrites the entire text in one ed
 
 ## Table: clipboard, search, status bar, scrolling
 
-- **Copy** (⌘C) — selected cells as read (without quotes): cells separated by tab, rows by `\n`. **Cut** (⌘X) — copy and clear.
-- **Paste** (⌘V) — from the top-left cell of the selection right and down: text line — table row, tab — cell. Content exceeding the last row or column is discarded; no new rows are created. Values are written according to quoting rules.
+- **Copy** (⌘C) writes the selected values as TSV with double quotes to preserve embedded tabs, quotes and line breaks. **Cut** (⌘X) copies and clears.
+- **Paste** (⌘V) reads quoted TSV from the top-left cell of the selection right and down. Values outside the table are discarded. The selected file format governs how the values are written.
 - **Search results** are highlighted by the table itself via `editor.matches`: background fill under the matched part of the cell, file line position recalculated to cell position (`Delimited.shown`: surrounding and doubled quotes do not count). Match is clipped at the cell edge.
 - **Editor caret drives cursor** (`Sheet.follow`): next Find match or undo places cursor on the cell where the caret ended up. Caret on header line does not move cursor.
 - **Status bar** (`Sheet.positionStatus`): `file line:column`; when selecting — ` (R × C cells)`; if no more than 20,000 cells are selected, all non-empty are numbers and there is more than one — `Sum … Avg …` (up to 4 decimal places, average of non-empty). If any cell is non-numeric, no sum. Why the limit: line is calculated on every cursor move.
@@ -171,7 +178,15 @@ Block is checked in this order; first match wins.
 - Emoji shortcodes `:rocket:`, math, Mermaid diagrams.
 - Definitions inside quotes and list items; a definition's title on the next line.
 
-Also missing: editing anything, loading images from the network, highlighting search results.
+Editing and loading images from the network are also unavailable.
+
+## Page: Find
+
+- **⌘F** uses the [file search bar](editor.md#find-and-replace-in-file). A selection within one logical line fills the query. Case, whole words, regular expressions, the counter and forward/backward navigation work as in the text editor.
+- Search reads each heading, paragraph, table cell and code line as it appears. Soft wraps, emphasis, links and inline code do not split a phrase. Hidden Markdown delimiters, link destinations, code language badges, picture placeholders and extra spacing around inline code are excluded. Literal punctuation in code and decoded entities remain searchable.
+- All matches are highlighted. The current one is selected for copying and scrolled into view. Resizing repositions matches without searching again. The source caret and file stay unchanged.
+- Replace is available only in the source. Switching views with Find open runs the query against the new view.
+- `PageCanvas` uses each typeset string once, maps search offsets back to its wrapped rows and draws highlights with the page. It builds the text index on demand and releases it when the query is cleared or Find closes.
 
 ## Page: layout
 
@@ -221,7 +236,7 @@ How it works: selection is by layout lines (`Place`: line and its text character
 
 - **Bigger / Smaller / Actual Size** from View (`zoomIn:` / `zoomOut:` / `zoomReset:`) on the page change its size, not the editor font: ±1 pt within 11–24, reset is 15. Default keys are ⌃⇧. / ⌃⇧, / ⌘0. Same in Settings → **Markdown Text Size**. One setting for all pages.
 - **Scrolling**: gesture and wheel (`WheelAxis`), bar (`ScrollBar`), ↑/↓ — by one editor line, Page Up / Page Down — by screen minus two lines, start and end of document.
-- **Editor caret leads the page**: file structure, Find and Go to Line scroll to the block starting on this file line or earlier.
+- **Editor caret leads the page**: file structure and Go to Line scroll to the block starting on this file line or earlier.
 - **Re-layout** — only when: different text, different view width, theme, font, screen scale or page size changed, new code colors arrived. Code recoloring is batched with a 0.15 s delay and skipped on pages without code.
 - **Cost**: layout longer than a frame — 15 ms per `AGENTS.md`; frame is 0.1 ms, containing only visible lines (first found by binary search).
 
@@ -235,11 +250,11 @@ A picture file is shown as the picture in the editor's place (`PictureCanvas`, t
 - **SVG is text**: it opens in the editor as XML in its own tab. While "formatting" is on (the same button and `renderMarkdown` setting as Markdown and CSV), the picture stands in the editor's place; off, the source does. The picture is read from the file on disk, so unsaved edits are not in it.
 - **Reading is off the main thread**, and the picture is turned as its EXIF says. A GIF shows its first frame ("GIF (1/12)" in the status bar); there is no animation. An icon (`icns`, `ico`) shows its first image.
 - **Zoom** is screen pixels to one pixel of the picture; for SVG, 100% is a point of the drawing to a point of the screen.
-  - On opening the picture is **fitted** into the window with a 16 pt margin, and no larger than it is. A fitted picture follows the window's size.
+  - On opening, **Fit** uses the full canvas without padding and caps the zoom at 100%. The picture stays centered and keeps its aspect ratio as the window changes size. Transparent pixels count toward its dimensions.
   - **Zoom In / Zoom Out** (View menu, the keymap's keys, `+` and `−` typed) step through 2, 5, 10, 25, 33, 50, 67, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200, 6400%.
   - **Actual Size** (Zoom Reset, `1`) is 100%; `0` fits.
   - **Pinch** and scrolling with ⌘ zoom smoothly about the pointer, between 2% and 6400%.
-  - **Double-click** and the toolbar's middle button go between "fit" and 100%.
+  - **Double-click** and the picture toolbar's first button go between "fit" and 100%.
   - A zoom of one's own stops the picture following the window until it is fitted again.
 - **Moving**: two-finger scrolling both ways, dragging with the mouse, arrows (40 pt), Page Up/Down and Space, and the shared scroll bars (`ScrollBar`) on the right and at the bottom. A picture smaller than the window stands in its middle. The picture takes the keyboard from the editor it replaced or on a click; shown by arrows walking the tree, it leaves the keys to the tree.
 - **Chessboard** under the clear parts: 8 pt squares from the picture's corner, moving with it. On by default (`Settings.pictureChessboard`); off, the page's colour is under the picture.
@@ -256,12 +271,39 @@ A picture file is shown as the picture in the editor's place (`PictureCanvas`, t
 
 How it works: the renderer draws a picture texel for texel and does not scale it, so the part in sight at the current zoom (with a quarter of the window more on each side) is set into a texture — a `Tile` — by CoreGraphics; a new one is made when the zoom changes or the view leaves it. Above its real size a picture is not smoothed: its pixels are what is looked at. The texture is at most about 2.25 times the window's area however large the picture; the decoded picture itself is in memory whole while it is shown (8000 × 6000 is about 190 MB).
 
+## Image comparison
+
+[Commit review](window.md#git-read-only) reads pictures from Git. Before is the version in the first parent of the earliest selected change to this file. After is the result of its last selected change. An added or deleted picture shows the available version with its dimensions. A single raster image uses the full canvas without a comparison bar. SVG also offers **Source** for the searchable text diff when Git reports text.
+
+- The toolbar offers the same Fit/100%, chessboard, pixel grid and Info controls as a regular picture. Info reads each available Git blob on demand and omits working-copy timestamps.
+- In **Fit**, Wipe, Split and Overlay center both versions within the same bounds and preserve each aspect ratio. When the two scales differ, the status bar lists them in Before / After order.
+- **Wipe** opens first. Drag the divider to reveal Before on the left and After on the right. When the whole picture fits, drag anywhere on it.
+- **Split** shows Before and After side by side. Zooming or panning either pane moves both to the same part of the picture.
+- **Overlay** blends the two versions. Opacity controls how much of After to show, from 0% (Before) to 100% (After).
+- **Diff** marks changed pixels in pink over a muted view of After. Raise Threshold to ignore smaller differences. The percentage in the status bar covers the entire image at the chosen threshold, independent of zoom and pan. The other modes report the percentage at zero threshold.
+- Hold **Before** or **After** for a temporary preview, then release to restore the comparison. With the canvas focused, hold Space for Before or Shift-Space for After. The selected comparison mode carries over to the next picture pair in this review.
+- **Actual Size**, manual zoom and **Diff** use the original pixel coordinates. Both versions share a top-left origin and use the larger width and height. Missing pixels are transparent. The difference is the largest absolute channel change in premultiplied sRGB including alpha. A pixel counts when this exceeds the threshold rounded to an 8-bit value. SVG is measured at screen density. Animated images use the first frame.
+- The visual comparison requires a continuous sequence of versions, at most 64 MiB per blob and at most 64 × 1024 × 1024 pixels on the combined canvas. Unreadable pictures, unsupported revisions and gaps caused by unselected changes fall back to the ordinary Git patch or binary notice.
+
+## 3D models
+
+- Modest opens USDA, USD, USDC, USDZ, OBJ, STL, PLY, Alembic (binary ABC), Collada (DAE) and SceneKit (SCN) through the native macOS importer. The preview needs a scene with geometry and finite, nonzero bounds. Empty or unsupported scenes show a message.
+- A centered spinner and “Loading 3D model…” appear while the importer prepares the scene. The first model frame or an error message replaces them. For large text models, the importer reads the saved file while the editor finishes decoding its text. Finishing that background read keeps the current preview.
+- For text models the cube opens the preview. The source button returns to the editable text, even after an import failure. Unsaved changes are previewed from a temporary copy. Save first if the scene depends on relative file references that the importer cannot resolve from that copy.
+- Binary models open directly in the read-only preview regardless of the formatting setting. View changes never modify the file.
+- The grid button opens **Display** and **Dark background**. The Display submenu checks the current mode. **Materials** shows the original appearance, **Solid** shades every surface in neutral gray and **Wireframe** shows only triangle edges.
+- The first frame shows the original materials on a light background. The camera centers the projected bounds of visible meshes, accounting for perspective and excluding hidden groups. The orbit pivot stays fixed as the camera moves. Dark background changes only the model canvas. Wireframe draws white lines on dark and black lines on light. Switching modes or background preserves the camera.
+- Drag to rotate. Shift-drag, Option-drag, middle-drag or scroll with two fingers to pan. A mouse wheel, pinch or ⌘-scroll zooms around the pointer. Double-click or press 0 to reset the camera while keeping the display mode and background. The arrow keys rotate and +/− zoom. Space plays or pauses an imported animation, which starts paused.
+- The status bar shows vertex count, file format and zoom. Closing the preview releases its scene and camera.
+- `ModelImport.bundle` loads on the first preview request. A serial background queue imports the scene. The native SceneKit renderer commits pending camera and material changes before each draw. It renders to an sRGB texture view on the editor's command queue. `ModelCanvas` composites the texture over the editor background.
+
 ## Verification
 
 - Mode: argument `-renderMarkdown YES|NO` (not a toggle step: launch writes to shared defaults); button press is `toolbarpress:render`, «+» is `toolbarpress:addrow`.
-- Table, line `@table` in dump: number of rows and columns, names, sorting, `no header`, `hidden`, cursor and anchor, top line, first 4 rows. Steps: `cell:R:C:text`, `cellgo:R:C[:+]`, `celledit:R:C`, `tablesort:C`, `tablerow:add|del|dup|up|down:R`, `tablerow:ask:R[:R2]`, `tablecol:insert|delete|hide|rename:C[:name]`, `tablecol:show`, `tablecol:header:on|off`, `tablecopy`, `tableclear`, `tablescroll:R`, `tablebar:N`. Snapshot — `<png>.table.png`. Edit field and deletion prompt visible only in the real window. Fixtures — `output/csv-lab/`.
+- Table, line `@table` in dump: number of rows and columns, names, sorting, `no header`, `hidden`, cursor and anchor, top line, first 4 rows. Steps: `cell:R:C:text`, `cellgo:R:C[:+]`, `celledit:R:C`, `tablesort:C`, `tableformat:auto|comma|semicolon|tab|pipe|double|single|none`, `tablerow:add|del|dup|up|down:R`, `tablerow:ask:R[:R2]`, `tablecol:insert|delete|hide|rename:C[:name]`, `tablecol:show`, `tablecol:header:on|off`, `tablecopy`, `tableclear`, `tablescroll:R`, `tablebar:N`. Snapshot — `<png>.table.png`. Edit field and deletion prompt visible only in the real window. Fixtures — `output/csv-lab/`.
 - Page, line `@page`: number of blocks and lines, text size, images, links, height, scrolling, `opened …`, `selected "…"`, first 12 blocks. Steps: `pageline:N`, `pagelink:N`, `pageselect:R:C:R:C|all`. Snapshot — `<png>.page.png`. `MODEST_PAGE_BENCH=1` appends frame, layout and parsing times. Debug run does not open browser. Fixtures — `output/page-lab/demo.md`, `fences.md`; all at once — `samples/markdown-showcase.md`.
 - Status bar — `-statusBar YES` and line `@status`.
 - Tests without window: `Tests/SheetTests.swift`, `Tests/MarkdownBlocksTests.swift`.
 - Hooks invoke actions, not clicks: they do not check for drag, right-click, ⌥-click, or keys.
+- Model state appears in `@model` and the snapshot is `<png>.model.png`. Use `toolbarpress:modelmaterials|modelsolid|modelwire|modeldark`, `model:orbit:dx:dy` (radians), `model:pan:dx:dy` (points) or `model:closer|farther|fit|reset|play` after waiting for import.
 - Picture, line `@picture`: size, format, zoom, `fit`, `chessboard`, `grid`, where the picture stands and the texture's size. Steps: `picture:in|out|actual|fit|toggle|chess|grid`, `picture:zoom:N` (percent), `picture:pan:dx:dy`, `toolbarpress:picturefit|picturechess|picturegrid|pictureinfo`. Line `@info`: the info's sections and rows (`shown` — the popup is open). Snapshot — `<png>.picture.png`. The steps do not write the chessboard and grid to the settings.

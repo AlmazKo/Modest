@@ -22,6 +22,22 @@ final class DirectoryTests: XCTestCase {
         return file
     }
 
+    func testCancellingHistoryStopsItsProcessAndPreventsFurtherCommands() throws {
+        let request = Git.Request()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["10"]
+        let stopped = expectation(description: "Running command terminated")
+        process.terminationHandler = { _ in stopped.fulfill() }
+        try request.start(process)
+        XCTAssertTrue(process.isRunning)
+        request.cancel()
+        wait(for: [stopped], timeout: 2)
+        XCTAssertFalse(process.isRunning)
+        request.finish()
+        XCTAssertThrowsError(try request.start(Process())) { XCTAssertTrue($0 is CancellationError) }
+    }
+
     func testDeepChainIsBoundedButAllLevelsRemainReachable() throws {
         let parts = (0..<96).map { "dir-\($0)" }
         let relative = (parts + ["leaf.txt"]).joined(separator: "/")
@@ -98,6 +114,25 @@ final class DirectoryTests: XCTestCase {
         XCTAssertTrue(FileTreeController.isHomeOrAncestor("/"))
         XCTAssertFalse(FileTreeController.isHomeOrAncestor(home.path + "/project"))
         XCTAssertFalse(FileTreeController.isHomeOrAncestor(String(home.path.dropLast())))
+    }
+
+    @MainActor func testFileAndHeadingTreesShareDisclosureLayout() throws {
+        let files = FileTreeController()
+        _ = files.view
+        let sidebar = try XCTUnwrap(files.outlineForSnapshot as? TreeOutlineView)
+        let headings = OutlineController()
+        headings.show(MarkdownOutline.headings(TextBuffer(string: "# One\n## Two\n### Three").lines), caretLine: 0)
+        let outline = try XCTUnwrap(headings.tableForSnapshot as? TreeOutlineView)
+        XCTAssertEqual(outline.indentationPerLevel, sidebar.indentationPerLevel)
+        let parent = outline.frameOfOutlineCell(atRow: 0)
+        let child = outline.frameOfOutlineCell(atRow: 1)
+        XCTAssertEqual(parent.width, 22)
+        XCTAssertEqual(child.midX - parent.midX, 19)
+        XCTAssertEqual(child.maxX, outline.frameOfCell(atColumn: 0, row: 1).minX)
+        XCTAssertTrue(outline.frameOfOutlineCell(atRow: 2).isEmpty)
+        let row = try XCTUnwrap(outline.rowView(atRow: 1, makeIfNecessary: true))
+        let button = try XCTUnwrap(row.subviews.first { $0.identifier == NSOutlineView.disclosureButtonIdentifier } as? NSButton)
+        XCTAssertEqual(button.imagePosition, .imageOnly)
     }
 
     @MainActor func testTreeOptionsStartWithFileSize() {

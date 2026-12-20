@@ -126,6 +126,87 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(layout.totalRows, 6)
     }
 
+    func testCommitDiffNumbersFollowHunksAndSkipMissingNewlineMarkers() {
+        let lines = TextBuffer(string: """
+        diff --git a/file b/file
+        --- a/file
+        +++ b/file
+        @@ -9,2 +9,2 @@ section
+         same
+        -old
+        +new
+        @@ -10004 +10004 @@
+        -before
+        \\ No newline at end of file
+        +after
+        """).lines
+        let patch = CommitDiff(lines: lines)
+        XCTAssertEqual(patch.rows.map(\.old), [9, 10, 0, 10004, 0])
+        XCTAssertEqual(patch.rows.map(\.new), [9, 0, 10, 0, 10004])
+        XCTAssertEqual(patch.digits, 5)
+        XCTAssertEqual(patch.rows.count, patch.lines.count)
+        XCTAssertNotEqual(patch.rows[1].tint, patch.rows[2].tint)
+        XCTAssertEqual(patch.rows.map(\.breakBefore), [false, false, false, true, false])
+        XCTAssertEqual(patch.lines, TextBuffer(string: "same\nold\nnew\nbefore\nafter").lines)
+    }
+
+    @MainActor func testCommitDiffHighlightsBothSourceRevisions() async throws {
+        let old = "/* opened before the hunk\nold comment\n*/\nlet value = 7\n"
+        let new = "struct Example {\nlet message = \"text\"\nlet value = 7\n}\n"
+        var patch = CommitDiff(lines: TextBuffer(string: """
+        @@ -2,3 +2,2 @@
+        -old comment
+        -*/
+        +let message = "text"
+         let value = 7
+        """).lines)
+        patch.prepareSyntax(path: "Example.swift", previous: nil) { Data(($0 ? old : new).utf8) }
+        let view = EditorView()
+        view.showPatch(patch)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline && (view.kinds(ofLine: 0)[0] == 0 || view.kinds(ofLine: 2)[0] == 0) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(view.kinds(ofLine: 0)[0], Kind.comment.rawValue)
+        XCTAssertEqual(view.kinds(ofLine: 2)[0], Kind.keyword.rawValue)
+        XCTAssertEqual(view.kinds(ofLine: 2)[15], Kind.string.rawValue)
+        XCTAssertEqual(view.kinds(ofLine: 3).last, Kind.number.rawValue)
+        XCTAssertEqual(view.buffer.lines, patch.lines)
+    }
+
+    @MainActor func testCommitDiffOmitsGitMarkupAndKeepsSourceColumns() {
+        var patch = CommitDiff(lines: TextBuffer(string: "@@ -41 +72 @@\n-\t-12\n+\t123\n").lines)
+        patch.prepareSyntax(path: "events.jsonl", previous: nil) { _ in nil }
+        let view = EditorView()
+        view.showPatch(patch)
+        view.selectAll(nil)
+        XCTAssertEqual(view.copiedText, "\t-12\n\t123")
+        for i in 0...1 {
+            XCTAssertEqual(view.buffer.visualCol(Pos(i, 1)), tabWidth)
+            XCTAssertEqual(view.kinds(ofLine: i)[0], Kind.plain.rawValue)
+            XCTAssertEqual(view.kinds(ofLine: i).last, Kind.number.rawValue)
+        }
+        let wrap = WrapLayout(lines: patch.lines, cols: tabWidth + 3) { _ in nil }
+        XCTAssertEqual(wrap.rows(1), 1)
+        view.showPatch(CommitDiff(lines: TextBuffer(string: "@@ -1,2 +1,3 @@\n---i\n+++i\n @@ code\n+\n").lines))
+        view.selectAll(nil)
+        XCTAssertEqual(view.copiedText, "--i\n++i\n@@ code\n")
+    }
+
+    func testCommitDiffDetectsRenamedLanguagesAndSkipsMissingSides() {
+        var patch = CommitDiff(lines: TextBuffer(string: "@@ -1 +1 @@\n-def a = 1\n+let a = 1").lines)
+        patch.prepareSyntax(path: "Example.swift", previous: "Example.groovy") { _ in nil }
+        XCTAssertEqual(patch.before?.language, .code(.groovy))
+        XCTAssertEqual(patch.after?.language, .code(.swift))
+        var deleted = CommitDiff(lines: TextBuffer(string: "@@ -1 +0,0 @@\n-let a = 1").lines)
+        deleted.prepareSyntax(path: "a.swift", previous: nil) { old in
+            XCTAssertTrue(old)
+            return nil
+        }
+        XCTAssertNotNil(deleted.before)
+        XCTAssertNil(deleted.after)
+    }
+
     func testDiffTracksDeletionAtBothEdgesAndInsertionBetweenRepeatedLines() {
         let old = TextBuffer(string: "gone\na\nb\na\nz\ngone").lines
         let new = TextBuffer(string: "a\nb\nextra\na\nz").lines

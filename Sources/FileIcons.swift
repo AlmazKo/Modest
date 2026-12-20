@@ -161,6 +161,10 @@ enum FileIcon {
         }, blue),
         "text": (.shape { line([(2.6, 11.6), (13.4, 11.6)]); line([(2.6, 8), (9.6, 8)]); line([(2.6, 4.4), (12, 4.4)]) }, gray),
         "table": (.shape { box(wideFrame); line([(0.9, 9.8), (15.1, 9.8)]); line([(8, 9.8), (8, 2.3)]) }, gray),
+        "model": (.shape {
+            line([(8, 14.4), (13.7, 11.2), (13.7, 4.8), (8, 1.6), (2.3, 4.8), (2.3, 11.2)], closed: true)
+            line([(2.3, 11.2), (8, 8), (13.7, 11.2)]); line([(8, 8), (8, 1.6)])
+        }, gray),
         "image": (.shape { box(); ring(5.9, 10.2, 1.1); line([(3.2, 5), (6.4, 7.8), (8.6, 6), (12.8, 9.4)]) }, blue),
         "archive": (.shape {
             box(NSRect(x: 2.2, y: 10, width: 11.6, height: 3.6), radius: 1.2)
@@ -241,7 +245,7 @@ enum FileIcon {
         var map = [String: String]()
         for (kind, extensions) in [
             "react": ["jsx", "tsx"], "header": ["h", "hpp", "hh", "hxx"], "markdown": ["md", "markdown", "mdx"], "text": ["txt", "log", "text", "rtf"],
-            "table": ["csv", "tsv"], "image": ["png", "jpg", "jpeg", "gif", "svg", "webp", "icns", "ico", "bmp", "tiff", "heic", "pdf"],
+            "model": ModelFile.extensions, "table": ["csv", "tsv"], "image": ["png", "jpg", "jpeg", "gif", "svg", "webp", "icns", "ico", "bmp", "tiff", "heic", "pdf"],
             "archive": ["zip", "jar", "tar", "gz", "tgz", "bz2", "xz", "7z", "war", "dmg"], "lock": ["lock"],
         ] { for e in extensions { map[e] = kind } }
         return map

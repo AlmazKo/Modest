@@ -34,3 +34,5 @@ const TSLanguage *tree_sitter_php(void);
 const TSLanguage *tree_sitter_scala(void);
 const TSLanguage *tree_sitter_r(void);
 const TSLanguage *tree_sitter_hcl(void);
+
+#import "ModelSource.h"

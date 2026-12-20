@@ -9,7 +9,7 @@ enum Command: String, CaseIterable {
     case toggleComment, toggleBlockComment, toggleCase, reformat, extendSelection, shrinkSelection
     case find, replace, findNext, findPrevious, findInFiles, matchCase, words, regex
     case goToFile, goToLine, fileStructure, goToDeclaration, back, forward, lastEditLocation, matchingBrace, blockStart, blockEnd, nextChange, previousChange, nextConflict, previousConflict, nextError, previousError
-    case toggleSidebar, toggleWrap, toggleLineNumbers, toggleInvisibles, toggleMinimap, toggleStatusBar, toggleSyntaxErrors, toggleRenderMarkdown, zoomIn, zoomOut, zoomReset
+    case toggleSidebar, toggleWrap, toggleLineNumbers, toggleInvisibles, toggleMinimap, toggleStatusBar, toggleSyntaxErrors, toggleRenderMarkdown, toggleSideBySide, zoomIn, zoomOut, zoomReset
     case foldCollapse, foldExpand, foldCollapseAll, foldExpandAll
     // IDEA's Select Tab #1…#9 and Select the Last Tab. It gives them no shortcut of its own, and neither do we.
     case tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, lastTab
@@ -23,7 +23,7 @@ enum Command: String, CaseIterable {
         (String(localized: .menuFind), [.find, .replace, .findNext, .findPrevious, .findInFiles, .matchCase, .words, .regex]),
         (String(localized: .menuNavigate), [.goToFile, .goToLine, .fileStructure, .goToDeclaration, .back, .forward, .lastEditLocation, .matchingBrace, .blockStart, .blockEnd,
                       .nextChange, .previousChange, .nextConflict, .previousConflict, .nextError, .previousError]),
-        (String(localized: .menuView), [.toggleSidebar, .toggleWrap, .toggleLineNumbers, .toggleInvisibles, .toggleMinimap, .toggleStatusBar, .toggleSyntaxErrors, .toggleRenderMarkdown, .zoomIn, .zoomOut, .zoomReset,
+        (String(localized: .menuView), [.toggleSidebar, .toggleWrap, .toggleLineNumbers, .toggleInvisibles, .toggleMinimap, .toggleStatusBar, .toggleSyntaxErrors, .toggleRenderMarkdown, .toggleSideBySide, .zoomIn, .zoomOut, .zoomReset,
                   .foldCollapse, .foldExpand, .foldCollapseAll, .foldExpandAll]),
         (String(localized: .menuTabs), [.tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .tab9, .lastTab]),
     ]
@@ -88,6 +88,7 @@ enum Command: String, CaseIterable {
         case .previousError: return String(localized: .commandPreviousError)
         case .toggleSyntaxErrors: return String(localized: .commandToggleSyntaxErrors)
         case .toggleSidebar: return String(localized: .commandToggleSidebar)
+        case .toggleSideBySide: return String(localized: .commandToggleSideBySide)
         case .toggleWrap: return String(localized: .commandToggleWrap)
         case .toggleLineNumbers: return String(localized: .commandToggleLineNumbers)
         case .toggleInvisibles: return String(localized: .commandToggleInvisibles)
@@ -175,6 +176,7 @@ enum Command: String, CaseIterable {
         case .previousError: return #selector(EditorView.previousError(_:))
         case .toggleSyntaxErrors: return #selector(AppDelegate.toggleSyntaxErrors(_:))
         case .toggleSidebar: return #selector(AppDelegate.toggleProjectFiles(_:))
+        case .toggleSideBySide: return #selector(AppDelegate.toggleSideBySide(_:))
         case .toggleWrap: return #selector(AppDelegate.toggleSoftWrap(_:))
         case .toggleLineNumbers: return #selector(AppDelegate.toggleLineNumbers(_:))
         case .toggleInvisibles: return #selector(AppDelegate.toggleInvisibles(_:))
@@ -257,7 +259,7 @@ struct Shortcut: Hashable {
                                          "delete": "⌦", "tab": "⇥", "escape": "⎋", "space": String(localized: .keySpace), "plus": "+"]
         let name = Shortcut.named.first { $0.value == key }.map { symbols[$0.key] ?? $0.key.uppercased() } ?? key.uppercased()
         return (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "")
-            + (m.contains(.command) ? "⌘" : "") + name
+            + (m.contains(.command) ? "⌘" : "") + (name == "-" ? "−" : name)
     }
 
     static func display(key: String, modifiers: NSEvent.ModifierFlags) -> String {

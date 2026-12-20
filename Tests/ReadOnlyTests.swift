@@ -17,6 +17,16 @@ final class ReadOnlyTests: XCTestCase {
 
     private func text(_ view: EditorView) -> String { String(decoding: view.buffer.data(), as: UTF8.self) }
 
+    func testSearchPreviewKeepsThePanelMarginTransparent() {
+        let panel = Popup.Panel(size: NSSize(width: 520, height: 440))
+        let preview = EditorView()
+        preview.readOnly = true
+        panel.content = preview
+        XCTAssertEqual(panel.backgroundColor.alphaComponent, 0)
+        preview.isHidden = true   // switching back to Files
+        XCTAssertEqual(panel.backgroundColor.alphaComponent, 0)
+    }
+
     /// Every command that changes text, each from a caret inside the second line and again with a selection.
     private func everyEdit(_ view: EditorView) -> [(String, () -> Void)] {
         [

@@ -49,10 +49,10 @@ enum Boot {
     static let restored: (file: String?, folder: String?)? = argument == nil ? (State.initial.lastFile, State.initial.lastFolder) : nil
 
     private static func fileWork(_ path: String?) -> sending File? {
-        guard let path,
-              let data = try? DocumentFile.read(URL(fileURLWithPath: path)),
-              let (text, staged) = DocumentFile.first(of: data) else { return nil }   // not text: left for open(_:) to say so
+        guard let path else { return nil }
         let url = URL(fileURLWithPath: path)
+        guard !ModelFile.binary(url), let data = try? DocumentFile.read(url),
+              let (text, staged) = DocumentFile.first(of: data) else { return nil }   // not text: left for open(_:) to say so
         let buffer = text.buffer
         let language = Language(url: url, lines: buffer.lines, bytes: data.count)
         let tree: SyntaxTree.Preparation?

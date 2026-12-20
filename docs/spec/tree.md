@@ -17,22 +17,32 @@ How it works: `AppDelegate.openFolder` creates `FileTreeController` and `NSSplit
 
 ## Folder header
 
-Height 44 pt, with a hairline below.
+The folder header stays 32 pt tall in every mode. A hairline separates it from the scrolling tree.
 
 - **Path**: home folder is written as `~`. Parent part is gray and shrinks from the start, folder name is bold and shrinks in the middle — on narrow sidebar the name survives. Tooltip shows the full path.
-- **Git branch** — second line below the path, 11 pt, with a branch icon. This is the branch of the repository containing the open folder (nearest `.git` up); for detached HEAD — first 7 characters of the hash. No repository — path stands alone, centered on the line.
 - **Root as folder**: if git ignores it, the path is faded; if there are changes inside and Git Status Marks are enabled — blue dot before the buttons.
-- **Buttons on the right**, left to right: ↩ Back, ↑ Enclosing Folder, ± Changed Files, magnifying glass Search in Folder. Round, 21 pt.
+- **Buttons on the right**, left to right: ↩ Back, ↑ Enclosing Folder, magnifying glass Search in Folder. Each button has a 21 pt circular background that darkens on hover or press.
   - ↩ **hidden** when there is nowhere to return; takes no space.
   - ↑ **disabled** in `/`. While the root takes longer than half a second to read, a spinner runs in it.
-  - ± **disabled** when the folder is not in a repository; enabled — filled with accent color.
   - Magnifying glass opens folder search (see window.md) on the tab where it was left; never disabled.
 - **Right-click on the line** — menu with one item: Add to Scopes or Remove from Scopes.
 - While quick search is running, a frame with the query appears centered over the line.
 
-How it works: `parentPath`, `heading`, `branchLabel`, `RoundButton` in `FileTreeController.loadView`; branch is set by `AppDelegate.updateTitle` → `tree.branch`. Why buttons are disabled, not hidden: the row should not jump (exception in code — ↩).
+## Git footer
+
+In a repository the sidebar shows an opaque Git island 8 pt from the bottom and sides. The branch row is 28 pt high. Tree rows fade behind the island and can scroll all the way above it, including when the island expands for review. The island remains visible when View > Status Bar is off. Outside a repository the island and its scroll inset disappear.
+
+- The branch icon uses a 1.3 pt stroke in the accent color. The branch name uses 12 pt medium text with a muted prefix through the first slash. Long names truncate in the middle. Detached HEAD shows the first seven characters of the hash.
+- Click the branch icon or name to see the full name and choose All Files, Changed Files or Commit History. The menu opens above the footer.
+- The clock opens [Commit History](window.md#git-read-only) and the ± button to its right toggles Changed Files. The buttons use regular-weight symbols with 1 pt between their 24 pt hit areas. The buttons show pressed and selected states without a hover highlight. The active filter uses the accent color.
+- During review only ⓘ sits beside the caption. The ± filter is hidden. Click × at the right end of the bottom row to restore the previous tree and filter.
+- The bottom row shows an eight-character hash or the oldest and newest selected hashes in Git log order, e.g. `c636002f…3943754e`. Click the hash to reopen Commit History. Hover for selected hashes and subjects. The timestamp before × shows the active commit’s date and time to the minute (`YYYY-MM-DD HH:mm`) in the timezone recorded by Git. The time wraps below the date when space is tight.
+
+`AppDelegate.updateTitle` sets `FileTreeController.branch`. During review, `CommitReview.footer` replaces the branch row inside `GitIsland`.
 
 ## Up and Back
+
+Up, Back and Open as Root give the keyboard to the tree. Typing immediately starts a fresh quick search, even while the folder is loading.
 
 - **↑** shows the folder containing the current one. In `/` — sound signal. The command has no keys or menu item.
 - **↩** returns to the folder you left via ↑; tooltip — “Back to “name””. Multiple ↑ in a row stack up, ↩ processes them one by one.
@@ -53,12 +63,12 @@ Back path (↩) is not set in this case.
 
 ## Reading Folders
 
-- **Folder is read on first expansion, outside the main thread.** It opens empty and fills when the list arrives.
-- **Wait longer than 0.5 s** — a spinner appears in place of the folder icon; at the root, it is in the ↑ button. Fast spinner reading is not shown.
+- **Folder is read on first expansion, outside the main thread.** It opens empty and fills when the list arrives. The scan extracts each name once for filtering, sorting and display. With Compact Folders enabled, it stops checking a subfolder as soon as it finds a visible file or a second visible entry.
+- After 150 ms, a folder still loading shows a spinner in place of its icon. Collapsing the folder hides the spinner immediately. The root keeps its spinner in the ↑ button after 0.5 s.
 - **The received list is discarded** if the root is already different; if filters (hidden, ignored, only modified) changed during reading, the folder is read again.
 - **Nodes are preserved**: on re-reading, a file or folder with the same name and type remains the same node, so expanded folders do not collapse.
 - **Synchronously, on the main thread**, the following are read: Expand All (and expanding all in ± mode), refresh (`refresh` — only already read folders), debug steps; folder collapse may peek into an unread folder (`soleFolder`).
-- Folders expand and collapse without animation.
+- Folders expand and collapse without animation. Children appear together when the read finishes, with no slide or fade. A collapsed folder keeps the result for its next expansion.
 
 How it works: `FileTreeController.read` → `FileNode.scan` (any thread) → `FileNode.install` (main); synchronously — `FileNode.loaded` → `load()`. Why: a large folder on the main thread blocks the entire window. Why no spinner immediately: a folder arriving instantly would only cause buttons to flicker.
 
@@ -69,8 +79,11 @@ How it works: `FileTreeController.read` → `FileNode.scan` (any thread) → `Fi
 - **Symbolic link to a folder** — a file line, does not expand (link cycles are not resolved).
 - **Name not fitting in the line** is truncated in the middle; shown fully under the cursor. A line break in the name is drawn as ⏎.
 - **Compact Folders**: a chain of folders, each containing only one folder, is one line `src/main/java`. The chain is no longer than 32 links; deeper chains start a new line. The root after ↑, the home folder and its ancestors, and folders on the path to a file after ↑ are not compacted.
-- **Indent guides** — hairline lines from each ancestor folder; disabled in Settings (Show indent guides).
+- **Disclosure arrows** — the native chevron is centered in a 22 pt wide target spanning the row height. Each level is indented by 19 pt (16 pt icon plus 3 pt gap). The child chevron aligns with the center of the parent icon, and the child icon starts where the parent name starts.
+- **Indent guides** — hairlines below the centers of ancestor chevrons. Disable them in Settings (Show indent guides).
 - Line font size 11–18 pt (default 13), gap 4, 6, 8, or 10 pt (default 6); line height is `ceil(size × 1.2) + gap`. Settings — see window.md.
+
+The working folder, Changed Files and Commit Review use the same sidebar tree with different data. The [Markdown outline](syntax.md#outline-file-structure) uses the same `TreeOutlineView` with heading rows.
 
 How it works: `FileNode.scan` (filter and sort), `FileNode.listed(compact:)`, `soleFolder`, `compactDepth`; lines — `GuideRowView`. Compaction and lines are like in IDEA.
 
@@ -106,12 +119,22 @@ Status is taken from the `git status` repository of the open folder, read-only.
 
 How it works: `Git.status` → `Git.Status.mark(of:)`, `folderMark(of:)`, `isIgnored`; colors `FileCell.configure`/`paint`. Folder colors follow IDEA’s “directories with changed descendants”. Why `--ignored=matching`: standard `--ignored` traverses the entire `node_modules` — takes seconds.
 
+## Commit review in the tree
+
+- Review uses the same tree, folder grouping, sort order, row height, guides, file icons, colors and optional status marks as ±. In the 22 pt strip below the diff, the file position sits between two borderless chevrons before the file path (‹ 3/17 ›). The counter reserves space for the largest number so the buttons stay in place. The right end shows line totals in the tree’s added and deleted colors and the read-only indicator.
+- The chevrons around the hash go to the previous (older) and next (newer) commits in the original branch log, even after a search. At either end the corresponding chevron is disabled. A multi-commit review steps only through selected commits with changes, keeping the same file path where possible and otherwise opening the first changed file.
+- Above the hash, a single commit shows its subject. Multiple commits show the selection count (for example, `3 commits`). The count stays fixed when switching files or stepping through selected commits. The timestamp and tooltip follow the active commit. Hover over the caption for the active commit’s full message and details.
+- Click the caption or its ⓘ button to open Commit Details immediately. The panel opens above the caption when there is room. It works for one commit and for a selection. It lists the selected commits in history order, with full messages, lightweight and annotated tags, branch tips, authors, timestamps with time zones, full hashes and parents. Separate committer and author details appear when they differ. Scroll through long selections, select text to copy, and dismiss with Escape or a click outside.
+- Entries come from the selected commits. Deleted files remain visible even after their parent folder disappears. File Size uses the committed blob (the previous blob for deletions). Date Modified shows the commit time. Each path appears once. Review follows detected renames and omits files restored to their original content, mode and name. For a combined deletion the size comes from the original version.
+- Use disclosure arrows, the keyboard and quick search as in the working tree. Selecting a file previews its diff. Double-click to keep its [diff tab](../tabs.md#commit-review-tabs) open. Previous and Next follow tree order, wrapping between the last and first files in either direction and expanding a collapsed path when needed. Both buttons are disabled for a single file. File operations such as rename and trash are unavailable.
+- Leaving review restores expanded folders, selection and scroll position. If the active document changed during review, the tree reveals that document instead. Working tree refreshes cannot replace the historical file list.
+
 ## Show changed files only (±)
 
 - **Enabling** keeps in the tree files that git considers changed, and folders on the path to them; all folders expand. Ignored files are not shown in this mode. A folder where only files were deleted is not shown.
 - **Disabling** restores the tree as it was: the same folders are expanded as before enabling.
 - **No changes** — a “No changes” label under the path line.
-- **Repository disappeared** (opened a folder without git) — the mode disables itself, the button dims.
+- Changing the tree root clears the filter and exits review, even within the same repository. Opening a file in the existing tree keeps the filter.
 - Expanding all folders follows Expand All rules (heavy folders and line limit).
 - After switching, the open file is selected again if it exists in the tree.
 
@@ -119,7 +142,7 @@ How it works: `toggleChangedOnly`, `FileNode.Filter.only`, `Git.Status.touches`,
 
 ## Icons
 
-- File icon is determined by name: `.gitignore`, `.gitattributes`, `.dockerignore`, `.npmignore`; then extension (images, archives, `csv`/`tsv`, `md`, `txt`/`log`, `lock`, `jsx`/`tsx`, C headers); then the language highlighted by Modest.
+- File icon is determined by name: `.gitignore`, `.gitattributes`, `.dockerignore`, `.npmignore`; then extension (images, 3D models with a cube icon, archives, `csv`/`tsv`, `md`, `txt`/`log`, `lock`, `jsx`/`tsx`, C headers); then the language highlighted by Modest.
 - Unknown file is a plain document; folder is a gray folder icon.
 - Icons are outline style, single color per view; palette and views from IDEA. On the selected line, the icon is white (the two-color Python logo has a single-color variant for this).
 - Same icons appear in tabs, folder search, and the editor placeholder note.
@@ -133,7 +156,8 @@ Implementation: `FileIcon.kind(of:)`, `FileIcon.look(for:)` with view-based cach
 | Click file | File opens in preview tab; keyboard focus stays in file tree |
 | Double-click file | Permanent tab; keyboard focus moves to editor |
 | Click folder | Folder is selected only; editor is untouched |
-| Double-click folder, Return on it, its arrow | Expand or collapse |
+| Double-click folder or press Return on it | Expand or collapse |
+| Click the disclosure arrow beside a folder | Expand or collapse and give the keyboard to the tree for quick search |
 | ↑ / ↓ | Selection moves by lines; each file under it shows in preview tab |
 | Return on file | Open in preview tab; keyboard focus moves to editor |
 | ⌘↩ on folder | Open as Root |
@@ -157,9 +181,9 @@ Typing in the tree searches names among visible lines — in expanded folders, n
 - **↑ / ↓** — to the previous and next found line, without wrapping; files are not opened.
 - **Only one line remains** and it is a file — it is displayed as with arrow keys.
 - **Return** (and Numpad Enter) — finish search and open the line: file in preview tab, folder expand or collapse.
-- **Delete** erases the last character; if the last one is erased, search is finished.
+- **Backspace (⌫)** removes one character. Removing the last one hides the search popup and clears the highlights. The next letter starts a fresh search.
 - **Search is finished** by Esc, click in the tree, and keyboard leaving the tree.
-- Expanding or collapsing a folder during search recalculates matches, selection does not move.
+- Keyboard expansion and collapse recalculate matches while keeping the selection. As folder contents arrive, the tree applies the current query to the new rows. Automatic preview of a single matching file waits until pending folder reads finish.
 
 How it works: `speedSearch`, `typeSearch`, `searchChanged`, `searchStep`, `searchOpen`, `endSearch`, `FileTreeController.match`, `SearchPopup`. Why Esc catches its own event monitor: in the active window it did not reach the tree.
 
@@ -188,7 +212,8 @@ A saved scope is a bookmark for a folder. Select a scope to make that folder the
 
 - Right-click the folder name above the tree and choose **Add to Scopes** or **Remove from Scopes**.
 - When the sidebar is visible and at least one scope is saved, the toolbar shows the ☆⌄ button.
-- The menu lists folders in the order you added them. Each entry shows its full path, with `~` for the home folder. A checkmark identifies the open folder. Selecting it leaves the current view in place.
+- The menu lists folders in the order you added them. Each entry shows its full path, with `~` for the home folder. A checkmark identifies the open folder. Selecting it normally leaves the current view in place.
+- Scopes remain available during commit review. Opening the menu preserves the diff. Selecting a scope, including the checked folder, closes history and review, clears Changed Files and shows the chosen folder. Document tabs and unsaved edits remain open.
 - Opening the menu does not read the disk. Modest detects a missing folder when you select it. The exact message is unverified.
 - Modest saves the list in the `scopes` field of `state.json` and restores it on the next launch.
 
@@ -234,8 +259,12 @@ How it works: `State` (`state.json`), `UserDefaults`. Debug launch does not touc
 ## Verification
 
 - Dump (`MODEST_DUMP`): `@tree` — visible lines with indentation, `/` for folders, size, `[M]` / `[•A]` — label, `<` — selected, `{}` — found by search; `@treehead` — path, `back: <folder>`, `dimmed: up changes`; `@folder`; `@scopes` — right-click item, `(button hidden)`, menu; `@cutshort` — truncated names; `@sidebar collapsed`.
+- `treedo:delayread:<ms>` delays delivery of the next folder listing. A visible spinner adds `[loading]` to the corresponding `@tree` row.
+- `treedo:disclose:<path>` clicks the center of the disclosure button with synthetic mouse events. Use `treedo:discloseLeft:<path>` and `treedo:discloseRight:<path>` to click 10 pt to either side of the center. `press:a` and `press:backspace` use the keyboard event queue. The dump includes `@treesearch` only while the popup is visible.
 - Steps: `tree:<path>` — click on a line (after which `wait:` — folder is read in the background); `treedo:down|up|click|doubleclick|focus|expand|collapse|refresh|changed|commandreturn|rootbutton`; `treedo:root:<path>`, `treedo:rename:<path>=<name>`, `treedo:trash:<path>` (without field and question), `treedo:menu:<path>` (menu items — in stderr).
 - Search: `treedo:search:<text>`, `searchnext`, `searchprev`, `searchopen`, `searchend`; Esc — `press:escape`. `type:` is not suitable for it.
+- `@gitfilter` reports the filter and button states. After `treedo:last`, `@island` reports the bottom inset and whether the last row clears the island.
+- `@bars` reports the lower and upper edges of the sidebar and editor bars in window coordinates, or `off` for a hidden bar.
 - Above the tree: `folderup`, `folderback`, `press:a` (disables ↩), `scope`, `scopepick:N`, `sidebarwidth:N`.
 - Settings — via arguments (`-treeGitMarks YES`, `-treeDetail date`, `-sidebarWidth 310`), not steps.
 - Tree lines snapshot — `MODEST_SIDEBAR=<png>`; all icons — `MODEST_ICONS=<file>`; reading folders in stderr — `MODEST_TRACE=tree`.

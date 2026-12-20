@@ -11,11 +11,14 @@ struct Instance {
 enum GPU {
     static let device = MTLCreateSystemDefaultDevice()!
     static let queue = device.makeCommandQueue()!
-    static let pipeline: MTLRenderPipelineState = {
+    static let pipeline = makePipeline("fs")
+    private static let comparisonPipeline = makePipeline("comparePictures")
+
+    private static func makePipeline(_ fragment: String) -> MTLRenderPipelineState {
         let lib = device.makeDefaultLibrary()!
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = lib.makeFunction(name: "vs")
-        d.fragmentFunction = lib.makeFunction(name: "fs")
+        d.fragmentFunction = lib.makeFunction(name: fragment)
         let a = d.colorAttachments[0]!
         a.pixelFormat = .bgra8Unorm
         a.isBlendingEnabled = true
@@ -24,7 +27,7 @@ enum GPU {
         a.sourceAlphaBlendFactor = .one
         a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         return try! device.makeRenderPipelineState(descriptor: d)
-    }()
+    }
 }
 
 extension GPU {
@@ -68,6 +71,7 @@ extension GPU {
         var count: Int
         var atlas: MTLTexture
         var pictures: MTLTexture
+        var comparing = false
     }
 
     /// One pass: the instances — rectangles and glyphs of `atlas` — into the pass's target, `width` by `height` pixels.
@@ -97,9 +101,11 @@ extension GPU {
             }
             var first = 0
             for batch in batches where batch.count > 0 && first + batch.count <= inst.count {
+                if batch.comparing { enc.setRenderPipelineState(comparisonPipeline) }
                 enc.setFragmentTexture(batch.atlas, index: 0)
                 enc.setFragmentTexture(batch.pictures, index: 1)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: batch.count, baseInstance: first)
+                if batch.comparing { enc.setRenderPipelineState(pipeline) }
                 first += batch.count
             }
         }

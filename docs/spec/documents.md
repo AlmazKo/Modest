@@ -2,7 +2,7 @@
 
 This chapter describes how Modest opens, reads, saves, and restores files. See [tabs](../tabs.md) for tab behavior and [file conflicts](../file-conflicts.md) for changes made by another editor.
 
-Related chapters cover [editing](editor.md), [rendering](rendering.md), [syntax highlighting](syntax.md), the [file tree](tree.md), [table and Markdown views](views.md), and [window controls](window.md).
+Related chapters cover [editing](editor.md), [rendering](rendering.md), [syntax highlighting](syntax.md), the [file tree](tree.md), [file views](views.md), and [window controls](window.md).
 
 ## Document (`Doc`)
 
@@ -48,7 +48,7 @@ All paths lead to `AppDelegate.open(_:preview:)`.
 
 1. Path is normalized (`standardizedFileURL`). Folder goes to `openFolder` — file tree in sidebar; open tabs remain.
 2. **File already in a tab** (`openTab(for:)`) — that tab comes to front; the “serious” open state stops being a preview. If it is the current tab — notification is cleared or disk is synced (`checkDisk`). Match is found by path, and for a file with a single hard link — also by fingerprint: symlink and its target share one tab. Hard links — separate tabs.
-3. File is read entirely (`DocumentFile.read`). Read error or “not text” — notification in current tab (see “Notifications”), no new tab is created.
+3. Recognized binary 3D models bypass the text buffer and open in the [model viewer](views.md#3d-models). Other files are read entirely (`DocumentFile.read`). Read error or “not text” — notification in current tab (see “Notifications”), no new tab is created.
 4. Tab is selected:
    - empty unnamed tab (no `url`, text is empty and clean) takes any file;
    - preview from file tree takes the preview tab, wherever it is, if it is not edited;

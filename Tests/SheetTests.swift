@@ -23,39 +23,43 @@ final class SheetTests: XCTestCase {
 
     // MARK: Reading the text
 
-    func testSeparatorIsTheFileKindsOrTheFirstLinesMostFrequent() {
-        func separator(_ name: String, _ line: String) -> UInt16? { Delimited.separator(for: URL(fileURLWithPath: "/tmp/" + name), first: Array(line.utf16)) }
+    func testSeparatorIgnoresQuotedDataAndLooksPastTheHeader() {
+        func separator(_ name: String, _ line: String) -> UInt16? { Delimited.separator(for: URL(fileURLWithPath: "/tmp/" + name), lines: TextBuffer(string: line).lines) }
         XCTAssertEqual(separator("a.tsv", "a,b"), 9)
         XCTAssertEqual(separator("a.csv", "a,b,c"), 44)
         XCTAssertEqual(separator("a.csv", "a;b;c,d"), 59)
         XCTAssertEqual(separator("a.csv", "a\tb\tc"), 9)
         XCTAssertEqual(separator("a.csv", "alone"), 44)
+        XCTAssertEqual(separator("a.csv", "\"id,group,number\";name\n1;First\n2;Second\n"), 59)
+        XCTAssertEqual(separator("a.csv", "\"label\nwith \"\"quotes\"\",,,\";id\n1;2"), 59)
+        XCTAssertEqual(separator("a.csv", "title\n1;2\n3;4\n"), 59)
+        XCTAssertEqual(separator("a.csv", "title;price\nA;12,45\nB;13,80\n"), 59)
         XCTAssertNil(separator("a.txt", "a,b"))
     }
 
     func testCellsAreSplitOutsideQuotesAndReadWithoutThem() {
         let line = Array("1,\"a, b\",\"say \"\"hi\"\"\",".utf16)
-        let cells = Delimited.split(line, 44)
-        XCTAssertEqual(cells.map { Delimited.read(line[$0]) }, ["1", "a, b", "say \"hi\"", ""])
+        let cells = Delimited(44).split(line)
+        XCTAssertEqual(cells.map { Delimited(44).read(line[$0]) }, ["1", "a, b", "say \"hi\"", ""])
     }
 
     func testValuesAreQuotedOnlyWhenTheyMustBe() {
-        XCTAssertEqual(Delimited.written("plain", 44), "plain")
-        XCTAssertEqual(Delimited.written("a, b", 44), "\"a, b\"")
-        XCTAssertEqual(Delimited.written("a, b", 9), "a, b")
-        XCTAssertEqual(Delimited.written("say \"hi\"", 44), "\"say \"\"hi\"\"\"")
-        XCTAssertEqual(Delimited.written(" padded", 44), "\" padded\"")
-        XCTAssertEqual(Delimited.written("two\nlines", 44), "two lines")
+        XCTAssertEqual(Delimited(44).written("plain"), "plain")
+        XCTAssertEqual(Delimited(44).written("a, b"), "\"a, b\"")
+        XCTAssertEqual(Delimited(9).written("a, b"), "a, b")
+        XCTAssertEqual(Delimited(44).written("say \"hi\""), "\"say \"\"hi\"\"\"")
+        XCTAssertEqual(Delimited(44).written(" padded"), "\" padded\"")
+        XCTAssertEqual(Delimited(44).written("two\nlines"), "\"two\nlines\"")
     }
 
     func testAPlaceInTheWrittenCellMapsToItsPlaceAsRead() {
         let plain = Array("Olympic".utf16)[...]
-        XCTAssertEqual(Delimited.shown(plain, 3), 3)
+        XCTAssertEqual(Delimited(44).shown(plain, 3), 3)
         let quoted = Array("\"say \"\"hi\"\" now\"".utf16)[...]   // reads: say "hi" now
-        XCTAssertEqual(Delimited.shown(quoted, 1), 0)    // just inside the opening quote
-        XCTAssertEqual(Delimited.shown(quoted, 5), 4)    // before the doubled quote
-        XCTAssertEqual(Delimited.shown(quoted, 7), 5)    // after it: one character as read
-        XCTAssertEqual(Delimited.shown(quoted, quoted.count), 12)
+        XCTAssertEqual(Delimited(44).shown(quoted, 1), 0)    // just inside the opening quote
+        XCTAssertEqual(Delimited(44).shown(quoted, 5), 4)    // before the doubled quote
+        XCTAssertEqual(Delimited(44).shown(quoted, 7), 5)    // after it: one character as read
+        XCTAssertEqual(Delimited(44).shown(quoted, quoted.count), 12)
     }
 
     func testTheFirstLineNamesTheColumnsAndTheRestAreRows() {
@@ -65,6 +69,18 @@ final class SheetTests: XCTestCase {
         XCTAssertEqual(s.values(row: 0), ["1", "Eagle Ridge", "12.4", "Steep, exposed"])
         XCTAssertEqual(s.value(line: 4, column: 3), "say \"hi\"")
         XCTAssertEqual(s.value(line: 3, column: 9), "")
+    }
+
+    func testHeaderSwitchAppearsOnceInEachMenu() throws {
+        let grid = sheet()
+        let title = String(localized: .sheetFirstRowIsHeader)
+        XCTAssertEqual(grid.formatMenu().items.filter { $0.title == title }.count, 1)
+        for column in [nil, 0] {
+            let menu = grid.headerMenu(column: column)
+            XCTAssertEqual(menu.items.filter { $0.title == title }.count, 1)
+            let format = try XCTUnwrap(menu.item(withTitle: String(localized: .sheetFormat))?.submenu)
+            XCTAssertNil(format.item(withTitle: title))
+        }
     }
 
     func testWithoutAHeaderTheFirstLineIsARowAndColumnsAreNumbered() {
@@ -378,6 +394,60 @@ final class SheetTests: XCTestCase {
 
     // MARK: One step of undo
 
+    func testTypingFillsASortedRectangleAndUndoesAsOneStep() {
+        let input = "id,name,tag\r\n2,\"old\r\nvalue\",b\r\n3,untouched,c\r\n1\r\n"
+        let s = sheet(input)
+        s.sort(column: 0)
+        s.select(cell(1, 2))
+        s.select(cell(0, 1), extending: true)
+        s.canvas.insertText("a,b")
+        XCTAssertEqual(s.pendingFill, "a,b")
+        XCTAssertEqual(s.anchor, cell(1, 2))
+        XCTAssertEqual(text(s), input)
+        s.endEditing(commit: true)
+        let result = "id,name,tag\r\n2,\"a,b\",\"a,b\"\r\n3,untouched,c\r\n1,\"a,b\",\"a,b\"\r\n"
+        XCTAssertEqual(text(s), result)
+        XCTAssertEqual(s.values(row: 0), ["1", "a,b", "a,b"])
+        XCTAssertEqual(s.values(row: 2), ["3", "untouched", "c"])
+        s.step(back: true)
+        XCTAssertEqual(text(s), input)
+        s.step(back: false)
+        XCTAssertEqual(text(s), result)
+    }
+
+    func testTypingOverWholeRowsAndColumnsSkipsHiddenCellsAndCanBeCancelled() {
+        let input = "a\tb\tc\n1\t2\t3\n4\t5\t6\n"
+        let s = sheet(input, separator: 9)
+        s.hide(column: 2)
+        s.selectRows(0...1)
+        s.canvas.insertText("x")
+        XCTAssertEqual(s.editingCell, cell(1, 1))
+        s.endEditing(commit: false)
+        XCTAssertEqual(text(s), input)
+        XCTAssertTrue(s.rowsChosen)
+        s.canvas.insertText("hi")
+        s.endEditing(commit: true)
+        XCTAssertEqual(text(s), "a\tb\tc\nhi\thi\t3\nhi\thi\t6\n")
+        s.selectColumn(1)
+        s.canvas.insertText("🌷")
+        s.endEditing(commit: true)
+        XCTAssertEqual(text(s), "a\tb\tc\nhi\t🌷\t3\nhi\t🌷\t6\n")
+    }
+
+    func testTypingOverOneRowAndOpeningAnExistingCell() {
+        let s = sheet("a,b,c\n1,2,3\n4,5,6")
+        s.select(cell(0, 0))
+        s.select(cell(0, 1), extending: true)
+        s.canvas.insertText("same")
+        s.endEditing(commit: true)
+        XCTAssertEqual(text(s), "a,b,c\nsame,same,3\n4,5,6")
+        s.edit(cell(1, 1))
+        XCTAssertNil(s.pendingFill)
+        XCTAssertEqual(s.anchor, cell(1, 1))
+        s.endEditing(commit: true)
+        XCTAssertEqual(text(s), "a,b,c\nsame,same,3\n4,5,6")
+    }
+
     func testClearingARangeIsOneStepToUndo() {
         let s = sheet()
         s.select(cell(0, 1))
@@ -412,6 +482,194 @@ final class SheetTests: XCTestCase {
     }
 
     // MARK: Line endings and ragged files
+
+    func testMultilineCellRangesAndSourceLinesAfterSortingAndEditing() {
+        let source = "id,name,tag\r\n2,\"🌱 \"\"green\"\"\r\nline, two\",oak\r\n1,b,c\r\n"
+        let s = sheet(source)
+        XCTAssertEqual(s.order.count, 2)
+        XCTAssertEqual(s.values(row: 0), ["2", "🌱 \"green\"\nline, two", "oak"])
+        s.sort(column: 0)
+        s.goTo(line: 3, column: 2)
+        XCTAssertEqual(s.head, cell(1, 1))
+        XCTAssertEqual(s.positionStatus, "2:2")
+        s.follow(Pos(2, 12))
+        XCTAssertEqual(s.head, cell(1, 2))
+        s.set(row: 1, column: 2, to: "elm")
+        XCTAssertEqual(text(s), source.replacingOccurrences(of: "oak", with: "elm"))
+        s.set(row: 1, column: 1, to: "new")
+        XCTAssertEqual(text(s), "id,name,tag\r\n2,new,elm\r\n1,b,c\r\n")
+        s.goTo(line: 3, column: 1)
+        XCTAssertEqual(s.head, cell(0, 0))
+        s.step(back: true)
+        s.step(back: true)
+        XCTAssertEqual(text(s), source)
+        s.step(back: false)
+        XCTAssertEqual(s.values(row: 1).last, "elm")
+    }
+
+    func testMultilineRecordsStayWholeThroughRowAndColumnOperations() {
+        let header = "\"a\nb\",name\n", first = "1,\"x\ny\"", second = "2,z"
+        let s = sheet(header + first + "\n" + second)
+        XCTAssertEqual(s.titles, ["a\nb", "name"])
+        s.add(below: true)
+        XCTAssertEqual(text(s), header + first + "\n,\n" + second)
+        s.delete(rows: [1])
+        s.select(cell(0, 0))
+        s.moveRows(1)
+        XCTAssertEqual(text(s), header + second + "\n" + first)
+        s.duplicate()
+        XCTAssertEqual(text(s), header + second + "\n" + first + "\n" + first)
+        s.delete(rows: [1, 2])
+        XCTAssertEqual(text(s), header + second)
+        s.step(back: true)
+        s.insertColumn(at: 1)
+        XCTAssertEqual(text(s), "\"a\nb\",,name\n2,,z\n1,,\"x\ny\"\n1,,\"x\ny\"")
+        s.deleteColumn(2)
+        XCTAssertEqual(text(s), "\"a\nb\",\n2,\n1,\n1,")
+        s.retitle(column: 0, to: "id")
+        XCTAssertEqual(text(s), "id,\n2,\n1,\n1,")
+    }
+
+    func testQuotedMultilineTSVRoundTripsThroughClearPasteAndUndo() {
+        let input = "a\tb\n\"one\ntwo\"\t\"x\ty\"\n\"red\nblue\"\tend\n"
+        let s = sheet(input, separator: 9)
+        s.selectRows(0...1)
+        let copied = s.chosenText
+        s.clear()
+        XCTAssertEqual(text(s), "a\tb\n\t\n\t\n")
+        s.paste(copied)
+        XCTAssertEqual(text(s), input)
+        s.step(back: true)
+        XCTAssertEqual(text(s), "a\tb\n\t\n\t\n")
+        s.step(back: true)
+        XCTAssertEqual(text(s), input)
+    }
+
+    func testIncompleteQuotedRecordCannotEatLaterLinesOnEdit() {
+        let input = "a,b\n1,\"unfinished\n2,keep\n"
+        let s = sheet(input)
+        s.set(row: 0, column: 1, to: "new")
+        s.delete(rows: [0])
+        s.deleteColumn(1)
+        XCTAssertEqual(text(s), input)
+    }
+
+    func testLateColumnCanBeReadAndChangedInAnIndexedFile() {
+        let input = "a,b\n" + String(repeating: "1,2\n", count: 800) + "3,\"line\nbreak\",last\n"
+        let view = EditorView()
+        view.load(TextBuffer(data: Data(input.utf8), index: true), language: .plain)
+        XCTAssertTrue(view.buffer.lines.indexed)
+        let s = Sheet(editor: view, separator: 44)
+        XCTAssertEqual(s.columns, 3)
+        XCTAssertEqual(s.values(row: 800), ["3", "line\nbreak", "last"])
+        s.set(row: 800, column: 2, to: "edited")
+        XCTAssertEqual(text(s), input.replacingOccurrences(of: "last", with: "edited"))
+    }
+
+    func testRestoringATableKeepsOnlyTheSameBuffersViewState() {
+        let s = sheet()
+        s.sort(column: 0, ascending: false)
+        s.hide(column: 1)
+        s.selectRows(1...2)
+        s.set(row: 1, column: 0, to: "5")    // editing the key doesn't re-sort behind the cursor
+        s.remember()
+        let restored = Sheet(editor: s.editor, separator: 44)
+        XCTAssertEqual(restored.order, [4, 3, 2, 1])
+        XCTAssertEqual(restored.hidden, [1])
+        XCTAssertTrue(restored.rowsChosen)
+        XCTAssertEqual(restored.chosen.rows, s.chosen.rows)
+        s.editor.load(TextBuffer(string: "id,name\n1,B\n2,A"), language: .plain)
+        restored.remember()
+        let other = Sheet(editor: s.editor, separator: 44)
+        XCTAssertNil(other.sorted)
+        XCTAssertTrue(other.hidden.isEmpty)
+        XCTAssertEqual(other.head, cell(0, 0))
+    }
+
+    func testSortingKeepsTheSameRecordsAndNeverAddsOthers() {
+        let s = sheet("key,name\n3,C\n1,A\n2,B\n4,D")
+        s.select(cell(0, 0))
+        s.select(cell(1, 1), extending: true)
+        s.sort(column: 0)    // C and A split
+        XCTAssertEqual(s.head, cell(0, 1))
+        XCTAssertEqual(s.anchor, s.head)
+        XCTAssertEqual(s.chosenText, "A")
+        s.selectRows(0...1)
+        s.sort(column: 0)
+        XCTAssertEqual(s.chosen.rows, 2...3)
+        XCTAssertEqual(s.chosenText, "2\tB\n1\tA")
+        s.unsorted()
+        XCTAssertEqual(s.chosen.rows, 1...2)
+        XCTAssertTrue(s.rowsChosen)
+    }
+
+    func testDraggingOnAHeaderDoesNotBeginACellSelection() throws {
+        let s = sheet()
+        s.select(cell(2, 1))
+        let canvas = s.canvas, frame = canvas.frame(of: cell(-1, 2))
+        func mouse(_ type: NSEvent.EventType, dx: CGFloat = 0) throws -> NSEvent {
+            let at = canvas.convert(NSPoint(x: frame.midX + dx, y: frame.midY), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        canvas.mouseDown(with: try mouse(.leftMouseDown))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, dx: 2))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, dx: 2))
+        XCTAssertEqual(s.sorted?.column, 2)
+        XCTAssertEqual(s.head, cell(3, 1))
+        XCTAssertEqual(s.anchor, s.head)
+        XCTAssertEqual(s.chosenText, "Granite Pass")
+    }
+
+    func testSourcePositionTracksTheFieldAcrossPhysicalLinesAndSorts() {
+        let s = sheet("id,label,note\n2,\"🌷\nblue\",\"hi, you\"\n1,ok,end")
+        s.sort(column: 0)
+        s.select(cell(1, 2))
+        XCTAssertEqual(s.sourcePosition, Pos(2, 7))
+        s.select(cell(1, 1))
+        XCTAssertEqual(s.sourcePosition, Pos(1, 3))
+        s.editor.jump(to: Pos(2, 2))
+        s.hide(column: 1)
+        s.follow(s.editor.caret, reveal: true)
+        XCTAssertTrue(s.hidden.isEmpty)
+        XCTAssertEqual(s.head, cell(1, 1))
+        XCTAssertEqual(s.sourcePosition, Pos(2, 2))
+    }
+
+    func testManualQuotesAndLiteralFieldsAreWrittenInTheSelectedDialect() {
+        let view = sheet("a|b\n1|'x|y'\n").editor
+        view.sheetQuote = 39
+        let single = Sheet(editor: view, separator: 124)
+        XCTAssertEqual(single.values(row: 0), ["1", "x|y"])
+        single.set(row: 0, column: 1, to: "O'Brien|NY")
+        XCTAssertEqual(text(single), "a|b\n1|'O''Brien|NY'\n")
+        view.sheetQuote = nil
+        let literal = Sheet(editor: view, separator: 124)
+        XCTAssertEqual(literal.values(row: 0), ["1", "'O''Brien", "NY'"])
+        literal.paste("2\tx|y")
+        XCTAssertEqual(text(literal), "a|b\n1|'O''Brien|NY'\n")
+        literal.set(row: 0, column: 1, to: "\"plain\"")
+        XCTAssertEqual(text(literal), "a|b\n1|\"plain\"|NY'\n")
+    }
+
+    func testColumnColorsFollowQuotedNewlinesAndChangesToEarlierLines() {
+        let view = sheet("a;b;c;d\n1;\"x;y\nz\";;4\n").editor
+        let file = URL(fileURLWithPath: "/sample.csv")
+        XCTAssertEqual(Language(url: file, lines: TextBuffer(string: "{\"id\":1},label").lines), .plain)
+        view.detectTableFormat(for: file)
+        let header = view.kinds(ofLine: 0)
+        XCTAssertEqual(Set([header[0], header[2], header[4], header[6]]).count, 4)
+        XCTAssertEqual(view.kinds(ofLine: 1)[4], header[2])    // a quoted semicolon
+        XCTAssertEqual(view.kinds(ofLine: 2)[0], header[2])
+        XCTAssertEqual(view.kinds(ofLine: 2)[4], header[6])
+        view.replace(Pos(1, 2), Pos(1, 3), with: "")
+        XCTAssertEqual(view.kinds(ofLine: 2)[0], header[0])
+        view.undo(nil)
+        XCTAssertEqual(view.kinds(ofLine: 2)[0], header[2])
+        view.sheetQuote = nil
+        view.detectTableFormat(for: file, force: true)
+        XCTAssertEqual(view.kinds(ofLine: 2)[0], header[0])
+    }
 
     private let dos = "id,name\r\n1,Eagle Ridge\r\n2,Lakeside Loop\r\n"
 

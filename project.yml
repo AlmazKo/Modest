@@ -4,7 +4,25 @@ options:
   deploymentTarget:
     macOS: "26.0"
 targets:
+  ModelImport:
+    type: bundle
+    platform: macOS
+    sources: [ModelImport]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.modest.editor.model-import
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSPrincipalClass: ModestScene
+        CLANG_ENABLE_OBJC_ARC: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        SKIP_INSTALL: YES
+        ARCHS: arm64
   Modest:
+    dependencies:
+      - target: ModelImport
+        link: false
+        embed: true
     type: application
     platform: macOS
     sources:
@@ -37,8 +55,8 @@ targets:
         CFBundleDisplayName: Modest
         CFBundleIconFile: AppIcon
         LSApplicationCategoryType: public.app-category.developer-tools
-        CFBundleShortVersionString: "0.2"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "0.3"
+        CFBundleVersion: "3"
         NSPrincipalClass: NSApplication
         NSHighResolutionCapable: true
         CFBundleDocumentTypes:

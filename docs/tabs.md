@@ -6,6 +6,10 @@ Modest follows the tab behavior of IntelliJ IDEA, with the differences listed be
 
 Each open file has a tab, even when it is the only file. Each tab has its own editor, undo history, caret, and folded blocks. File → New creates a tab. Opening a file can reuse an empty untitled tab.
 
+When tabs overflow, the strip scrolls horizontally. Text, icons and hover highlights stay inside the rounded ends, even when only part of a tab is visible.
+
+A [CSV or TSV table](spec/views.md) keeps its format, header setting, sort, hidden columns, custom widths, selection and scroll position on a tab switch. Reusing the preview tab for another file clears these settings.
+
 Opening a symbolic link and its target reuses the same tab while both paths still identify the loaded file. The first path supplies the tab name. Edits, undo history and the caret stay in that tab. Hard links have separate tabs because an atomic replacement can change one directory entry independently.
 
 ## Preview tab
@@ -13,7 +17,7 @@ Opening a symbolic link and its target reuses the same tab while both paths stil
 An *italic* tab name marks a preview. Use it to browse the file tree without opening a new tab for each file.
 
 - Click a file once or use the arrow keys in the tree to preview it.
-- Each window has one preview tab. The next preview replaces the previous one.
+- Each window has one document preview tab. The next preview replaces the previous one.
 - The file gets a permanent tab and its name switches to regular text when you:
   - Double-click the file in the tree or double-click the tab.
   - Edit the file.
@@ -21,6 +25,17 @@ An *italic* tab name marks a preview. Use it to browse the file tree without ope
 - Clicking a file that already has a permanent tab selects that tab.
 
 IDEA has a setting for preview tabs. Modest always uses them.
+
+## Commit review tabs
+
+[Commit Review](spec/window.md#git-read-only) adds read-only diff tabs to the right of the open documents. Each file has one diff tab. It shows the file name and short commit hash, or the first and last contributing hashes for a combined diff. Hover to see the path and full hashes.
+
+- Click a file in the review tree or move with the arrows to reuse the italic diff preview. This leaves the document preview intact.
+- Double-click a tree file or its tab to keep the diff open while browsing other files. Returning to a kept diff restores its reading position.
+- Select an ordinary tab to resume editing while the sidebar keeps showing the chosen commits. The tab shortcuts work across both sets of tabs. Find searches the visible document or diff.
+- Closing a document tab while viewing a diff keeps the diff selected. **Close Other Tabs** on an image diff keeps its comparison mode and zoom even when it closes the last document.
+- ⌘W closes the active tab. Closing the last diff ends review. The sidebar × ends review in one step and leaves all document tabs open.
+- Choosing another review or stepping to a different commit in a single-commit review replaces the diff tabs. Stepping within a multi-commit selection keeps pinned diff tabs. They last only for this review and stay out of the saved session.
 
 ## Files outside the open folder
 

@@ -10,6 +10,7 @@ final class TabStrip: NSView, NSViewToolTipOwner, NSTextFieldDelegate {
         var path: String?
         var dirty = false, preview = false
         var outside = false    // a file from outside the open folder: a small ↗ where the close mark goes
+        var revision: String?   // historical path, with no rename or reveal actions
     }
 
     var tabs = [Tab]() { didSet { measure() } }
@@ -214,14 +215,14 @@ final class TabStrip: NSView, NSViewToolTipOwner, NSTextFieldDelegate {
             let size = status.size()
             status.draw(at: NSPoint(x: bounds.width - ceil(size.width) - 4, y: (tall - size.height) / 2))
         }
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: NSRect(x: 0, y: 0, width: room, height: tall)).addClip()
-        // The tabs lie in one capsule, as Safari's do; the chosen one is a lighter capsule within it.
+        // A partially visible tab and its hover fill must stay inside the rounded strip.
         let h = tall, from = max(0, -offset), to = min(room, total - offset)
-        if to > from {
-            NSColor.labelColor.withAlphaComponent(0.07).setFill()
-            NSBezierPath(roundedRect: NSRect(x: from, y: 0, width: to - from, height: h), xRadius: h / 2, yRadius: h / 2).fill()
-        }
+        guard to > from else { return }
+        let strip = NSBezierPath(roundedRect: NSRect(x: from, y: 0, width: to - from, height: h), xRadius: h / 2, yRadius: h / 2)
+        NSGraphicsContext.saveGraphicsState()
+        NSColor.labelColor.withAlphaComponent(0.07).setFill()
+        strip.fill()
+        strip.addClip()
         for i in tabs.indices {
             let f = frame(of: i)
             guard f.maxX > 0, f.minX < room else { continue }
@@ -296,7 +297,8 @@ final class TabStrip: NSView, NSViewToolTipOwner, NSTextFieldDelegate {
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
         guard let i = index(at: canvas.convert(point, from: self)) else { return "" }
-        return tabs[i].path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? tabs[i].title
+        let path = tabs[i].path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? tabs[i].title
+        return tabs[i].revision.map { path + "\n" + $0 } ?? path
     }
 
     // MARK: Mouse
@@ -353,7 +355,7 @@ final class TabStrip: NSView, NSViewToolTipOwner, NSTextFieldDelegate {
         if i > 0 || i + 1 < tabs.count { menu.addItem(.separator()) }
         if i > 0 { add(String(localized: .tabCloseTabsToTheLeft), #selector(menuCloseLeft(_:))) }
         if i + 1 < tabs.count { add(String(localized: .tabCloseTabsToTheRight), #selector(menuCloseRight(_:))) }
-        if tabs[i].path != nil {
+        if tabs[i].path != nil, tabs[i].revision == nil {
             menu.addItem(.separator())
             add(String(localized: .tabRename), #selector(menuRename(_:)))
             add(String(localized: .treeCopyPath), #selector(menuCopyPath(_:)))
@@ -384,7 +386,7 @@ final class TabStrip: NSView, NSViewToolTipOwner, NSTextFieldDelegate {
     @objc private func menuRename(_ sender: NSMenuItem) { beginRename(sender.tag) }
 
     func beginRename(_ i: Int) {
-        guard tabs.indices.contains(i), tabs[i].path != nil, renaming == nil else { return }
+        guard tabs.indices.contains(i), tabs[i].path != nil, tabs[i].revision == nil, renaming == nil else { return }
         let tab = tabs[i]
         let field = NSTextField(string: tab.title)
         renaming = (i, field)

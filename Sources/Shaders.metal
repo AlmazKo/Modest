@@ -33,3 +33,19 @@ fragment float4 fs(VOut in [[stage_in]], texture2d<float> atlas [[texture(0)]], 
     float a = in.uv.x < 0 ? 1.0 : atlas.read(uint2(in.uv)).r;
     return float4(in.color.rgb, in.color.a * a);
 }
+
+// A comparison uses both texture slots. Blend premultiplied colours before compositing
+// over the checkerboard. For a thresholded diff, the first texture holds native deltas.
+fragment float4 comparePictures(VOut in [[stage_in]], texture2d<float> prior [[texture(0)]], texture2d<float> current [[texture(1)]]) {
+    uint2 p = uint2(in.uv);
+    float4 b = current.read(p);
+    if (in.kind == 2) {
+        float4 c = mix(prior.read(p), b, in.color.a);
+        return float4(c.a > 0 ? c.rgb / c.a : c.rgb, c.a);
+    }
+    if (round(prior.read(p).r * 255) > round(in.color.a * 255)) {
+        return float4(in.color.rgb, 1);
+    }
+    float gray = dot(b.rgb, float3(0.2126, 0.7152, 0.0722));
+    return float4(float3(b.a > 0 ? gray / b.a : 0), b.a * 0.36);
+}

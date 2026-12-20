@@ -1,25 +1,46 @@
 import AppKit
 
+/// A one-pixel divider above the status bar and review controls.
+class BottomBar: NSView {
+    private let rule = NSBox()
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        rule.boxType = .custom
+        rule.borderWidth = 0
+        rule.fillColor = .separatorColor
+        addSubview(rule)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let hair = 1 / (window?.backingScaleFactor ?? 2)
+        rule.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hair)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+}
+
 /// The thin strip along the window's bottom, as IDEA's status bar: at its right end where the caret is and what
 /// the file is written in. Off unless switched on (View > Status Bar). Its items are buttons, as IDEA's widgets
 /// are: the position asks for a line to go to, the encoding offers to reopen or convert the file.
-final class StatusBar: NSView {
+final class StatusBar: BottomBar {
     static let height: CGFloat = 22
 
     let position = StatusBar.item(), encoding = StatusBar.item()
     private let total = StatusBar.item()     // how much there is: the file's lines, a table's rows and columns
     private let warning = StatusBar.item()   // what is wrong with the file: read-only, and why
-    private let rule = NSBox()               // a hairline over it, as under the toolbar
-    override var isFlipped: Bool { true }
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
         autoresizesSubviews = false
-        rule.boxType = .custom
-        rule.borderWidth = 0
-        rule.fillColor = .separatorColor
-        addSubview(rule)
         for b in [warning, total, position, encoding] { addSubview(b) }
     }
 
@@ -59,8 +80,6 @@ final class StatusBar: NSView {
 
     /// Right to left from the right end, IDEA's order: the position, then the encoding last; how much there is, before them.
     private func arrange() {
-        let hair = 1 / (window?.backingScaleFactor ?? 2)
-        rule.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hair)
         var x = bounds.width - 10
         for b in [encoding, position, total, warning] where !b.isHidden {
             let size = b.cell?.cellSize ?? b.intrinsicContentSize

@@ -1,73 +1,234 @@
 import AppKit
 
 /// CSV and TSV: what separates the cells, and a cell as written against a cell as read.
-enum Delimited {
-    /// The comma, semicolon or tab that separates the cells of a file by that name; nil — not such a file.
-    /// A .csv is read by whichever of the three its first line has most of: "CSV" from a spreadsheet is often semicolons.
-    static func separator(for url: URL?, first line: [UInt16]) -> UInt16? {
+struct Delimited: Equatable, Sendable {
+    let separator: UInt16
+    let quote: UInt16?   // nil means literal quotes
+    init(_ separator: UInt16, quote: UInt16? = 34) {
+        self.separator = separator
+        self.quote = quote
+    }
+
+    /// A quote at the start of a field opens it. A doubled quote inside leaves it open.
+    private struct Scanner {
+        var quoted = false, start = true
+
+        mutating func take(_ c: UInt16, quote: UInt16?, delimiter: Bool) -> Bool {
+            if c == quote && (quoted || start) {
+                quoted.toggle()
+                start = !quoted
+                return false
+            }
+            start = !quoted && delimiter
+            return start
+        }
+    }
+
+    /// Prefer a separator present in several records over punctuation repeated in one field.
+    static func separator(for url: URL?, lines: TextLines, quote: UInt16? = 34) -> UInt16? {
         switch url?.pathExtension.lowercased() {
         case "tsv", "tab": return 9
         case "csv":
-            let counts = [44, 59, 9].map { c in (c, line.reduce(0) { $0 + ($1 == c ? 1 : 0) }) }
-            return counts.max { $0.1 < $1.1 }.map { $0.1 > 0 ? UInt16($0.0) : 44 }
+            let candidates: [UInt16] = [44, 59, 9, 124]
+            var counts = Array(repeating: 0, count: candidates.count)
+            var votes = counts, totals = counts, scanner = Scanner(), rows = 0
+            for line in lines.prefix(32) {
+                for c in line {
+                    let k = candidates.firstIndex(of: c)
+                    if scanner.take(c, quote: quote, delimiter: k != nil), let k { counts[k] += 1 }
+                }
+                if scanner.quoted { continue }
+                scanner = Scanner()
+                for k in counts.indices where counts[k] > 0 {
+                    votes[k] += 1
+                    totals[k] += counts[k]
+                    counts[k] = 0
+                }
+                rows += 1
+                if rows == 8 { break }
+            }
+            let best = votes.indices.max { (votes[$0], totals[$0]) < (votes[$1], totals[$1]) }!
+            return candidates[best]
         default: return nil
         }
     }
 
-    /// The cells of a row, without the separators between them. A separator inside "quotes" is part of its cell.
-    static func split(_ l: [UInt16], _ separator: UInt16) -> [Range<Int>] {
-        var out = [Range<Int>](), from = 0, quoted = false
-        for (i, c) in l.enumerated() {
-            if c == 34 { quoted.toggle() } else if c == separator && !quoted { out.append(from..<i); from = i + 1 }
+    /// An open quote carries its column to the next physical line. Indexed UTF-8 needs
+    /// only the ASCII delimiters, so finding the record boundaries doesn't decode the file.
+    private func scan(_ lines: TextLines, _ i: Int, from carry: Int?) -> (fields: Int, next: Int?) {
+        var scanner = Scanner(quoted: carry != nil), column = carry ?? 0
+        if lines.withBytes(i, { bytes -> Void in
+            for c in bytes where scanner.take(UInt16(c), quote: quote, delimiter: UInt16(c) == separator) { column += 1 }
+        }) == nil {
+            for c in lines[i] where scanner.take(c, quote: quote, delimiter: c == separator) { column += 1 }
+        }
+        return (column + 1, scanner.quoted ? column : nil)
+    }
+
+    /// Only lines inside a quoted field need a remembered column. A jump far into
+    /// a file can use provisional colours while the skipped lines are scanned.
+    @MainActor final class Colors {
+        private static let palette = [Kind.number, .string, .key, .meta, .yamlKey, .plain].map(\.rawValue)
+        private let format: Delimited
+        private var through = 0, carried = [Int: Int]()
+        private var pending: Task<Void, Never>?
+
+        init(_ format: Delimited) { self.format = format }
+
+        func invalidate(from line: Int) {
+            pending?.cancel()
+            pending = nil
+            through = min(through, line)
+        }
+
+        func color(_ line: Int, _ lines: TextLines, _ text: [UInt16], _ kinds: inout [UInt8], refresh: @escaping @MainActor () -> Void) {
+            if format.quote != nil && line - through > 1024 {
+                if pending == nil {
+                    let start = through, initial = carried[start], format = self.format
+                    pending = Task.detached(priority: .userInitiated) { [weak self] in
+                        var carry = initial, found = [Int: Int]()
+                        for i in start..<lines.count {
+                            if Task.isCancelled { return }
+                            carry = format.scan(lines, i, from: carry).next
+                            if let carry { found[i + 1] = carry }
+                        }
+                        await MainActor.run { [weak self, found] in
+                            guard let self, !Task.isCancelled else { return }
+                            self.carried = self.carried.filter { $0.key <= start }
+                            self.carried.merge(found) { _, new in new }
+                            self.through = lines.count
+                            self.pending = nil
+                            refresh()
+                        }
+                    }
+                }
+            } else if format.quote != nil {
+                while through < line {
+                    carried[through + 1] = format.scan(lines, through, from: carried[through]).next
+                    through += 1
+                }
+            }
+            var column = line <= through ? carried[line] ?? 0 : 0
+            var scanner = Scanner(quoted: line <= through && carried[line] != nil)
+            if kinds.count < text.count { kinds = Array(repeating: 0, count: text.count) }
+            for (i, c) in text.enumerated() {
+                if scanner.take(c, quote: format.quote, delimiter: c == format.separator) {
+                    kinds[i] = Kind.comment.rawValue
+                    column += 1
+                } else { kinds[i] = Self.palette[column % Self.palette.count] }
+            }
+        }
+    }
+
+    /// A record's first file line is its number until the first embedded newline.
+    /// Keep no extra array at all for the common one-line case.
+    struct Records {
+        private var starts = [Int]()
+        private(set) var count = 0, columns = 1
+        let format: Delimited
+        private(set) var complete = true
+
+        init(_ lines: TextLines, _ format: Delimited) {
+            self.format = format
+            let n = lines.count
+            let end = n > 1 && lines.length(n - 1) == 0 ? n - 1 : n
+            var carry: Int?, first = 0
+            for i in 0..<end {
+                let scan = format.scan(lines, i, from: carry)
+                carry = scan.next
+                if carry != nil && i + 1 < end { continue }
+                complete = carry == nil
+                if i != first && starts.isEmpty { starts = Array(0...first) }
+                if !starts.isEmpty { starts.append(i + 1) }
+                count += 1
+                columns = max(columns, scan.fields)
+                first = i + 1
+            }
+        }
+
+        func line(_ record: Int) -> Int { starts.isEmpty ? record : starts[record] }
+
+        func containing(_ line: Int) -> Int? {
+            guard line >= 0, line < self.line(count) else { return nil }
+            if starts.isEmpty { return line }
+            var lo = 0, hi = count
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2
+                if starts[mid] <= line { lo = mid } else { hi = mid }
+            }
+            return lo
+        }
+
+        mutating func shift(after record: Int, by delta: Int) {
+            guard delta != 0 else { return }
+            if starts.isEmpty { starts = Array(0...count) }
+            for i in (record + 1)...count { starts[i] += delta }
+        }
+    }
+
+    func split(_ l: [UInt16]) -> [Range<Int>] {
+        var out = [Range<Int>](), from = 0, scanner = Scanner()
+        for (i, c) in l.enumerated() where scanner.take(c, quote: quote, delimiter: c == separator) {
+            out.append(from..<i)
+            from = i + 1
         }
         out.append(from..<l.count)
         return out
     }
 
-    /// A cell as it reads: without the quotes round it, "" for a quote.
-    static func read(_ cell: ArraySlice<UInt16>) -> String {
-        let text = String(decoding: cell, as: UTF16.self)
-        guard text.count >= 2, text.hasPrefix("\""), text.hasSuffix("\"") else { return text }
-        return String(text.dropFirst().dropLast()).replacingOccurrences(of: "\"\"", with: "\"")
+    func quoted(_ cell: ArraySlice<UInt16>) -> Bool {
+        quote != nil && cell.count >= 2 && cell.first == quote && cell.last == quote
+    }
+
+    /// A cell as it reads: without the surrounding quotes, doubled quotes taken as one.
+    func read(_ cell: ArraySlice<UInt16>) -> String {
+        guard quoted(cell), let quote else { return String(decoding: cell, as: UTF16.self) }
+        let mark = String(decoding: [quote], as: UTF16.self)
+        return String(decoding: cell.dropFirst().dropLast(), as: UTF16.self).replacingOccurrences(of: mark + mark, with: mark)
     }
 
     /// Where in the cell as it reads a place of the cell as it is written falls: the quotes round it and the doubled ones do not count.
-    static func shown(_ cell: ArraySlice<UInt16>, _ offset: Int) -> Int {
-        guard cell.count >= 2, cell.first == 34, cell.last == 34 else { return min(max(offset, 0), cell.count) }
+    func shown(_ cell: ArraySlice<UInt16>, _ offset: Int) -> Int {
+        guard quoted(cell) else { return min(max(offset, 0), cell.count) }
         var n = 0, i = cell.startIndex + 1
         let stop = min(cell.startIndex + offset, cell.endIndex - 1)
         while i < stop {
-            i += cell[i] == 34 && i + 1 < cell.endIndex - 1 && cell[i + 1] == 34 ? 2 : 1
+            i += cell[i] == quote && i + 1 < cell.endIndex - 1 && cell[i + 1] == quote ? 2 : 1
             n += 1
         }
         return n
     }
 
     /// A value as it is written in a cell: in quotes when it holds the separator, a quote, or space at its ends.
-    static func written(_ value: String, _ separator: UInt16) -> String {
-        let value = value.replacingOccurrences(of: "\n", with: " ")   // a row is a line here
-        let mark = String(decoding: [separator], as: UTF16.self)
-        guard value.contains(mark) || value.contains("\"") || value != value.trimmingCharacters(in: .whitespaces) else { return value }
-        return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    func written(_ value: String) -> String? {
+        let value = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let needsQuote = value.contains("\n") || value.utf16.contains(separator)
+        guard let quote else { return needsQuote ? nil : value }
+        guard needsQuote || value.utf16.contains(quote) || value != value.trimmingCharacters(in: .whitespaces) else { return value }
+        let mark = String(decoding: [quote], as: UTF16.self)
+        return mark + value.replacingOccurrences(of: mark, with: mark + mark) + mark
     }
+
+    static let clipboard = Delimited(9)
 }
 
 /// A CSV or TSV file as a table, in place of its text — a grid of our own, as IDEA's data editor is: the editor's
 /// font, a cell cursor moved by the arrows, a range chosen with Shift or the mouse, a cell edited where it stands,
 /// a click on a column's name to sort by it. It is drawn by the editor's Metal renderer (`SheetCanvas`): the same
 /// atlas of glyphs, the same pass.
-/// The text stays what the file is: a row is a line of the editor's buffer, read as it is shown, and a cell changed
-/// is that piece of the line changed through the editor — its undo, its unsaved mark, its saving. The first line
+/// The text stays what the file is: a row is a record of the editor's buffer, read as it is shown, and a cell changed
+/// is that range changed through the editor — its undo, its unsaved mark, its saving. The first line
 /// names the columns. Sorting is of the view: it moves no line in the file.
 @MainActor final class Sheet: NSObject, NSTextFieldDelegate {
     struct Cell: Equatable { var row: Int, column: Int }
 
     let editor: EditorView
-    let separator: UInt16
+    let format: Delimited
+    private var separator: UInt16 { format.separator }
     let canvas = SheetCanvas()
     var view: NSView { canvas }
 
-    private(set) var order = [Int]()                                  // a row of the table → its line in the file
+    private(set) var order = [Int]()                                  // a row of the table → its record in the file
     private(set) var sorted: (column: Int, ascending: Bool)?
     private(set) var titles = [String]()
     /// How many characters wide each column's text is, at the most, in the rows looked at: what its width is made from.
@@ -86,39 +247,103 @@ enum Delimited {
     private var firstRow: Int { hasHeader ? 1 : 0 }
     /// Columns put out of sight: of the view, as the sorting is; the file keeps them.
     private(set) var hidden = Set<Int>()
-    /// The lines that are rows: all after the first, but for the empty one a final newline leaves.
-    private var last: Int {
-        let n = lines.count
-        return n > 1 && lines[n - 1].isEmpty ? n - 1 : n
-    }
+    private var records: Delimited.Records
+    private var last: Int { records.count }
     var lineCount: Int { lines.count }
+    private weak var source: TextBuffer?
+    var showsCurrentBuffer: Bool { source === editor.buffer }
 
-    init(editor: EditorView, separator: UInt16) {
+    /// Keep a permutation only for sorted data. Re-sorting on return can move the selection
+    /// onto unrelated records if the user edited a sort key before switching tabs.
+    struct Place {
+        let format: Delimited, edits: Int
+        let sorted: (column: Int, ascending: Bool)?
+        let sortedOrder: [Int]?
+        let hidden: Set<Int>
+        let anchor, head: Cell
+        let rowsChosen: Bool
+        let scroll: (x: Int, y: Int), widths: [Int: Int], font: AtlasKey
+    }
+
+    func remember() {
+        guard showsCurrentBuffer else { return }
+        editor.sheetPlace = Place(format: format, edits: editor.buffer.edits, sorted: sorted,
+                                  sortedOrder: sorted == nil ? nil : order, hidden: hidden,
+                                  anchor: anchor, head: head, rowsChosen: rowsChosen, scroll: (canvas.scrollX, canvas.scrollY),
+                                  widths: canvas.resized, font: canvas.atlas.key)
+    }
+
+    init(editor: EditorView, separator: UInt16, prepared: Delimited.Records? = nil) {
         self.editor = editor
-        self.separator = separator
+        self.source = editor.buffer
+        format = Delimited(separator, quote: editor.sheetQuote)
+        records = prepared ?? Delimited.Records(editor.buffer.lines, format)
         super.init()
         canvas.sheet = self
         editor.focusProxy = canvas
         editor.onMatchesShown = { [weak self] in self?.canvas.redraw() }
+        let saved = editor.sheetPlace
+        editor.sheetPlace = nil
+        if let place = saved, place.format == format, place.edits == editor.buffer.edits {
+            order = place.sortedOrder ?? []
+            sorted = place.sorted
+            hidden = place.hidden
+            anchor = place.anchor
+            head = place.head
+            rowsChosen = place.rowsChosen
+            if place.font == canvas.atlas.key {
+                canvas.resized = place.widths
+                (canvas.scrollX, canvas.scrollY) = place.scroll
+            }
+        }
         columnsFromText()
-        rebuild()
+        if sorted == nil || order.count != max(0, last - firstRow) { rebuild() }
+    }
+
+    func line(of record: Int) -> Int { records.line(record) }
+
+    private func end(_ record: Int) -> Pos {
+        let i = line(of: record + 1) - 1
+        return Pos(i, lines.length(i))
+    }
+
+    private func raw(record: Int) -> [UInt16] {
+        let first = line(of: record)
+        if first + 1 == line(of: record + 1) { return lines[first] }
+        return editor.buffer.text(Pos(first, 0), end(record))
+    }
+
+    /// Embedded newlines occupy one UTF-16 unit in the joined record, including in a CRLF file.
+    private func position(_ offset: Int, in record: Int) -> Pos {
+        var col = offset, line = line(of: record)
+        while line + 1 < self.line(of: record + 1), col > lines.length(line) {
+            col -= lines.length(line) + 1
+            line += 1
+        }
+        return Pos(line, col)
+    }
+
+    func offset(of pos: Pos, in record: Int) -> Int {
+        var offset = pos.col
+        for line in line(of: record)..<pos.line { offset += lines.length(line) + 1 }
+        return offset
     }
 
     // MARK: Columns and rows
 
-    /// A column for each cell of the widest of the first rows, as wide as the longest of what those rows hold.
+    /// Count columns over the whole file. Only widths are sampled.
     private func columnsFromText() {
         Trace.mark("table columns")
         // The first rows, and as many again from all down the file: a long file's later rows are wider (its numbers grow).
         let head = min(last, 300), step = max(1, (last - head) / 300)
         let sample = Array(0..<head) + Array(stride(from: head, to: last, by: step))
-        let count = max(1, sample.prefix(head).map { Delimited.split(lines[$0], separator).count }.max() ?? 1)
+        let count = records.columns
         measure = [Int](repeating: 3, count: count)
         titles = [String](repeating: "", count: count)
         for line in sample {
-            let l = lines[line]
-            for (k, r) in Delimited.split(l, separator).enumerated() where k < count {
-                let text = Delimited.read(l[r])
+            let l = raw(record: line)
+            for (k, r) in format.split(l).enumerated() where k < count {
+                let text = format.read(l[r])
                 if line == 0 && hasHeader { titles[k] = text }
                 measure[k] = max(measure[k], displayWidth(text.utf16) + (line == 0 && hasHeader ? 2 : 0))   // (the header's arrow wants room too)
             }
@@ -126,23 +351,25 @@ enum Delimited {
         if !hasHeader { titles = (1...count).map { "C\($0)" }; measure = zip(measure, titles).map { max($0, $1.count + 2) } }
         hidden = hidden.filter { $0 < count }
         if hidden.count >= count { hidden.removeAll() }
+        if let sorted, sorted.column >= count { self.sorted = nil }
         canvas.columnsChanged()
     }
 
     func value(line: Int, column: Int) -> String {
-        let l = lines[line], cells = Delimited.split(l, separator)
-        return column < cells.count ? Delimited.read(l[cells[column]]) : ""
+        let l = raw(record: line), cells = format.split(l)
+        return column < cells.count ? format.read(l[cells[column]]) : ""
     }
 
-    func raw(row: Int) -> [UInt16] { lines[order[row]] }
+    func raw(row: Int) -> [UInt16] { raw(record: order[row]) }
 
     func values(row: Int) -> [String] {
-        let l = lines[order[row]]
-        return Delimited.split(l, separator).map { Delimited.read(l[$0]) }
+        let l = raw(row: row)
+        return format.split(l).map { format.read(l[$0]) }
     }
 
     /// The rows in the order asked for: by a column's values — as numbers when they all are — or as the file has them.
-    private func rebuild() {
+    private func rebuild(keepingSelection: Bool = false) {
+        let oldOrder = keepingSelection ? order : []
         Trace.mark("table rebuild")
         order = last > firstRow ? Array(firstRow..<last) : []
         if let sorted {
@@ -162,10 +389,32 @@ enum Delimited {
             }
             order = places.map { order[$0] }
         }
+        if !oldOrder.isEmpty { followSelection(from: oldOrder) }
         head = clamp(head); anchor = clamp(anchor)
         Trace.mark("table \(order.count) rows" + (sorted.map { ", sorted by \($0.column)" } ?? ""))
         canvas.redraw()
         onCursor?()
+    }
+
+    /// Sorting must never select unrelated records. A rectangular selection that
+    /// splits into several runs becomes just the active cell.
+    private func followSelection(from old: [Int]) {
+        let rows = chosen.rows
+        if rows.count == order.count && rows.count > 1 { return }
+        guard let active = order.firstIndex(of: old[head.row]) else { return }
+        if rows.count == 1 { head.row = active; anchor.row = active; return }
+        let selected = Set(old[rows])
+        let first = order.firstIndex { selected.contains($0) }!
+        if first + rows.count <= order.count, order[first...].prefix(rows.count).allSatisfy(selected.contains) {
+            let last = first + rows.count - 1
+            head.row = active == first ? first : last
+            anchor.row = head.row == first ? last : first
+        } else {
+            head.row = active
+            if rowsChosen { head = inSight(head, from: head.column) }
+            anchor = head
+            rowsChosen = false
+        }
     }
 
     /// The cursor or the choice moved, or what is chosen changed: the status bar's position (`positionStatus`).
@@ -174,17 +423,17 @@ enum Delimited {
     /// The cursor as the status bar says it — its line in the file and its column — then what is chosen: how many
     /// cells, and when they are numbers, what they add up to. (Up to `summed` cells: this comes on every move.)
     var positionStatus: String {
-        guard !order.isEmpty else { return "" }
-        var s = "\(order[head.row] + 1):\(head.column + 1)"
+        guard !applying, !order.isEmpty else { return "" }
+        var s = "\(line(of: order[head.row]) + 1):\(head.column + 1)"
         guard anchor != head else { return s }
         let (rows, cols) = chosen
         s += String(localized: .statusSelection(String(localized: .statusCells(rows.count, cols.count))))
         guard rows.count * cols.count <= Self.summed else { return s }
         var sum = 0.0, count = 0
         for r in rows {
-            let l = lines[order[r]], cells = Delimited.split(l, separator)
+            let l = raw(row: r), cells = format.split(l)
             for c in cols where c < cells.count {
-                let text = Delimited.read(l[cells[c]])
+                let text = format.read(l[cells[c]])
                 if text.isEmpty { continue }
                 guard let n = Double(text.replacingOccurrences(of: ",", with: ".")) else { return s }
                 sum += n; count += 1
@@ -198,7 +447,7 @@ enum Delimited {
 
     /// The cursor on the row that is this line of the file, as Go to Line asks.
     func goTo(line: Int, column: Int) {
-        guard let row = order.firstIndex(of: line - 1) else { NSSound.beep(); return }
+        guard let record = records.containing(line - 1), let row = order.firstIndex(of: record) else { NSSound.beep(); return }
         select(Cell(row: row, column: column - 1))
     }
 
@@ -207,34 +456,40 @@ enum Delimited {
     /// The text changed by other hands — typed in, undone, reloaded from disk.
     func changed() {
         guard !applying, field == nil else { return }   // (a cell being typed in is not to be reloaded from under the typing)
+        reloadRecords()
+    }
+
+    private func reloadRecords() {
+        records = Delimited.Records(lines, format)
         columnsFromText()
         rebuild()
     }
 
     func step(back: Bool) {
         endEditing(commit: false)
+        applying = true
         if back { editor.undo(nil) } else { editor.redo(nil) }
-        columnsFromText()
-        rebuild()
+        applying = false
+        reloadRecords()
     }
 
     /// A click on a column's name, as in IDEA: by that column, then the other way, then as the file has them.
     func sort(column: Int) {
         endEditing(commit: true)
         if sorted?.column != column { sorted = (column, true) } else if sorted?.ascending == true { sorted = (column, false) } else { sorted = nil }
-        rebuild()
+        rebuild(keepingSelection: true)
     }
 
     func sort(column: Int, ascending: Bool) {
         endEditing(commit: true)
         sorted = (column, ascending)
-        rebuild()
+        rebuild(keepingSelection: true)
     }
 
     func unsorted() {
         guard sorted != nil else { return }
         sorted = nil
-        rebuild()
+        rebuild(keepingSelection: true)
     }
 
     // MARK: The cursor and the choice
@@ -294,14 +549,21 @@ enum Delimited {
     /// A field over the cell, in the cell's own font: `typed` replaces what the cell holds, nil is to change it.
     /// (The field is AppKit's and lives for the seconds the typing takes; what stays on screen is ours.)
     func edit(_ c: Cell, typed: String? = nil) {
-        guard !order.isEmpty, !editor.readOnly else { NSSound.beep(); return }
+        guard !order.isEmpty, writable else { NSSound.beep(); return }
+        if let typed, c == head, anchor != head {
+            endEditing(commit: true)
+            let active = inSight(head, from: head.column)
+            canvas.reveal(active)
+            open(active, text: typed, caretAtEnd: true)
+            return
+        }
         select(c)
         open(head, text: typed ?? value(line: order[head.row], column: head.column), caretAtEnd: typed != nil)
     }
 
     /// The same field over a column's name (row -1): the first line's cell, changed as any other is.
     func rename(column: Int) {
-        guard hasHeader, !editor.readOnly, column < columns, !hidden.contains(column) else { NSSound.beep(); return }
+        guard hasHeader, writable, column < columns, !hidden.contains(column) else { NSSound.beep(); return }
         endEditing(commit: true)
         canvas.reveal(Cell(row: head.row, column: column))
         open(Cell(row: -1, column: column), text: titles[column], caretAtEnd: false)
@@ -328,6 +590,14 @@ enum Delimited {
 
     var isEditing: Bool { field != nil }
     var editingCell: Cell? { editing }
+    var pendingFill: String? {
+        guard let editing, editing.row >= 0, anchor != head else { return nil }
+        return field?.stringValue
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        if anchor != head { canvas.redraw() }
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
@@ -357,52 +627,112 @@ enum Delimited {
         let had = f.currentEditor() != nil
         f.removeFromSuperview()
         if commit, cell.row < 0 { retitle(column: cell.column, to: text) }
+        else if commit, anchor != head { fillSelection(with: text) }
         else if commit { set(row: cell.row, column: cell.column, to: text) }
         if had { focus() }
         canvas.redraw()
     }
 
-    /// The cell's piece of its line becomes the value as it is written; a row too short for that column gets the separators up to it.
+    /// One edit per contiguous run in the file, even for an entire column.
+    /// Work backwards so replacing multiline values can't move the next run.
+    private func fillSelection(with value: String) {
+        guard writable, let written = format.written(value) else { NSSound.beep(); return }
+        let (rows, cols) = chosen
+        let replacement = Array(written.utf16)
+        let runs = IndexSet(order[rows]).rangeView
+        let extendTo = value.isEmpty ? 0 : cols.last { !hidden.contains($0) } ?? 0
+        var reindex = replacement.contains(10)
+        editor.asOneStep {
+            for run in runs.reversed() {
+                var result = [UInt16](), changed = false
+                for record in run {
+                    if record != run.lowerBound { result.append(10) }
+                    let l = raw(record: record), cells = format.split(l)
+                    let last = max(cells.count - 1, extendTo)
+                    for column in 0...last {
+                        if column > 0 { result.append(separator) }
+                        let source = column < cells.count ? l[cells[column]] : l[l.endIndex...]
+                        if cols.contains(column), !hidden.contains(column), format.read(source) != value {
+                            result.append(contentsOf: replacement)
+                            changed = true
+                            if source.contains(10) { reindex = true }
+                        } else { result.append(contentsOf: source) }
+                    }
+                }
+                if changed {
+                    write(Pos(line(of: run.lowerBound), 0), end(run.upperBound - 1), with: String(decoding: result, as: UTF16.self))
+                }
+            }
+        }
+        if reindex {
+            let previous = records.count
+            records = Delimited.Records(lines, format)
+            if records.count != previous { rebuild() }
+        }
+        onCursor?()
+    }
+
+    /// Replace the field's whole source range, even when its opening and closing quotes are on different lines.
     func set(row: Int, column: Int, to value: String) {
-        guard row < order.count else { return }
-        put(line: order[row], column: column, value: value)
+        guard order.indices.contains(row), (0..<columns).contains(column) else { return }
+        put(record: order[row], column: column, value: value)
     }
 
     func retitle(column: Int, to name: String) {
         guard hasHeader, column < columns else { return }
-        put(line: 0, column: column, value: name)
+        put(record: 0, column: column, value: name)
         columnsFromText()
     }
 
-    private func put(line: Int, column: Int, value: String) {
-        guard value != self.value(line: line, column: column) else { return }
-        let l = lines[line], cells = Delimited.split(l, separator), text = Delimited.written(value, separator)
-        if column < cells.count {
-            write(Pos(line, cells[column].lowerBound), Pos(line, cells[column].upperBound), with: text)
-        } else {
-            write(Pos(line, l.count), Pos(line, l.count), with: String(repeating: String(decoding: [separator], as: UTF16.self), count: column - cells.count + 1) + text)
-        }
+    private func put(record: Int, column: Int, value: String) {
+        guard writable else { NSSound.beep(); return }
+        let l = raw(record: record), cells = format.split(l)
+        let range = column < cells.count ? cells[column] : l.count..<l.count
+        guard format.read(l[range]) != value else { return }
+        guard let written = format.written(value) else { NSSound.beep(); return }
+        let padding = max(0, column - cells.count + 1)
+        let text = String(repeating: String(decoding: [separator], as: UTF16.self), count: padding) + written
+        let before = lines.count
+        write(position(range.lowerBound, in: record), position(range.upperBound, in: record), with: text)
+        records.shift(after: record, by: lines.count - before)
         canvas.redraw()
         onCursor?()
     }
 
     /// Every change of the text this table makes: while it is under way the table does not take it for another's.
     private func write(_ a: Pos, _ b: Pos, with text: String) {
+        guard writable else { NSSound.beep(); return }
         applying = true
         editor.replace(a, b, with: text)
         applying = false
     }
 
+    /// The first character of the value. Preserve a more precise position on a round trip
+    /// from the source. A ragged record may not yet have a field at this column.
+    var sourcePosition: Pos? {
+        guard order.indices.contains(head.row) else { return nil }
+        let record = order[head.row], l = raw(record: record)
+        let cells = format.split(l)
+        guard head.column < cells.count else { return end(record) }
+        let range = cells[head.column]
+        let quoted = format.quoted(l[range])
+        let start = position(range.lowerBound + (quoted ? 1 : 0), in: record)
+        let stop = position(range.upperBound - (quoted ? 1 : 0), in: record)
+        return (start...stop).contains(editor.caret) ? editor.caret : start
+    }
+
     /// The editor's caret went somewhere — Find's next match, an undo: the cursor goes to the cell that is there.
-    func follow(_ pos: Pos) {
-        guard !applying, field == nil, pos.line < lines.count, let row = order.firstIndex(of: pos.line) else { return }
-        let cells = Delimited.split(lines[pos.line], separator)
-        let column = cells.firstIndex { pos.col <= $0.upperBound } ?? max(0, cells.count - 1)
-        if Cell(row: row, column: column) != head || anchor != head { select(Cell(row: row, column: column)) }
+    func follow(_ pos: Pos, reveal: Bool = false) {
+        guard !applying, field == nil, let record = records.containing(pos.line), let row = order.firstIndex(of: record) else { return }
+        let cells = format.split(raw(record: record)), at = offset(of: pos, in: record)
+        let column = cells.firstIndex { at <= $0.upperBound } ?? max(0, cells.count - 1)
+        if reveal, hidden.remove(column) != nil { canvas.columnsChanged() }
+        if reveal || Cell(row: row, column: column) != head || anchor != head { select(Cell(row: row, column: column)) }
     }
 
     /// Delete: the chosen cells are emptied; the rows stay.
     func clear() {
+        guard writable else { NSSound.beep(); return }
         let (rows, cols) = chosen
         editor.asOneStep { for r in rows where r < order.count { for c in cols { set(row: r, column: c, to: "") } } }
     }
@@ -417,6 +747,56 @@ enum Delimited {
         menu.addItem(.separator())
         menu.addItem(withTitle: String(localized: .sheetDeleteRows), action: #selector(deleteRows), keyEquivalent: "").target = self
         return menu
+    }
+
+    // MARK: Format
+
+    var warning: String? { records.complete ? nil : String(localized: .sheetUnclosed) }
+    private var writable: Bool { records.complete && !editor.readOnly }
+    var onFormat: ((Pos?) -> Void)?
+
+    func formatMenu(includeHeader: Bool = true) -> NSMenu {
+        let menu = NSMenu()
+        func option(_ id: String, _ title: String, _ action: Selector, _ mark: UInt16?, _ selected: UInt16?) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.identifier = NSUserInterfaceItemIdentifier(id)
+            item.tag = Int(mark ?? 0)
+            item.target = self
+            item.state = selected == mark ? .on : .off
+        }
+        let separators: [(String, String, UInt16)] = [
+            ("comma", String(localized: .sheetComma), 44), ("semicolon", String(localized: .sheetSemicolon), 59),
+            ("tab", String(localized: .sheetTab), 9), ("pipe", String(localized: .sheetPipe), 124)
+        ]
+        if let warning { menu.addItem(.sectionHeader(title: warning)) }
+        menu.addItem(.sectionHeader(title: String(localized: .sheetSeparator)))
+        let detected = separators.first { $0.2 == separator }?.1 ?? ""
+        let automatic = String(localized: .sheetAutomatic) + (editor.sheetSeparator == nil ? " — " + detected : "")
+        option("auto", automatic, #selector(menuSeparator(_:)), nil, editor.sheetSeparator)
+        for (id, name, mark) in separators { option(id, name, #selector(menuSeparator(_:)), mark, editor.sheetSeparator) }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: String(localized: .sheetQuote)))
+        option("double", String(localized: .sheetDoubleQuote), #selector(menuQuote(_:)), 34, format.quote)
+        option("single", String(localized: .sheetSingleQuote), #selector(menuQuote(_:)), 39, format.quote)
+        option("none", String(localized: .sheetNoQuotes), #selector(menuQuote(_:)), nil, format.quote)
+        guard includeHeader else { return menu }
+        menu.addItem(.separator())
+        let header = menu.addItem(withTitle: String(localized: .sheetFirstRowIsHeader), action: #selector(menuHeader(_:)), keyEquivalent: "")
+        header.target = self
+        header.state = hasHeader ? .on : .off
+        return menu
+    }
+
+    @objc private func menuSeparator(_ item: NSMenuItem) {
+        endEditing(commit: true)
+        editor.sheetSeparator = item.tag == 0 ? nil : UInt16(item.tag)
+        onFormat?(sourcePosition)
+    }
+
+    @objc private func menuQuote(_ item: NSMenuItem) {
+        endEditing(commit: true)
+        editor.sheetQuote = item.tag == 0 ? nil : UInt16(item.tag)
+        onFormat?(sourcePosition)
     }
 
     // MARK: Columns
@@ -439,7 +819,6 @@ enum Delimited {
         add(String(localized: .sheetClearSorting), #selector(menuUnsorted(_:)), enabled: sorted != nil)
         menu.addItem(.separator())
         if let column {
-            let writable = !editor.readOnly
             add(String(localized: .sheetRenameColumn), #selector(menuRename(_:)), enabled: writable && hasHeader)
             add(String(localized: .sheetInsertColumnLeft), #selector(menuInsertLeft(_:)), enabled: writable)
             add(String(localized: .sheetInsertColumnRight), #selector(menuInsertRight(_:)), enabled: writable)
@@ -450,6 +829,7 @@ enum Delimited {
         }
         add(String(localized: .sheetShowAllColumns), #selector(menuShowAll(_:)), enabled: !hidden.isEmpty)
         menu.addItem(.separator())
+        menu.addItem(withTitle: String(localized: .sheetFormat), action: nil, keyEquivalent: "").submenu = formatMenu(includeHeader: false)
         add(String(localized: .sheetFirstRowIsHeader), #selector(menuHeader(_:)), on: hasHeader)
         return menu
     }
@@ -490,6 +870,7 @@ enum Delimited {
 
     /// An empty column before the k-th — a separator more in every line. One change of the text, one step to undo.
     func insertColumn(at k: Int) {
+        guard writable else { NSSound.beep(); return }
         rewrite { cells in cells.insert([], at: min(k, cells.count)) }
         hidden = Set(hidden.map { $0 >= k ? $0 + 1 : $0 })
         if let by = sorted, by.column >= k { sorted = (by.column + 1, by.ascending) }
@@ -502,6 +883,7 @@ enum Delimited {
     /// The k-th cell of every line, and its separator, gone.
     func deleteColumn(_ k: Int) {
         guard columns > 1, k < columns else { NSSound.beep(); return }
+        guard writable else { NSSound.beep(); return }
         rewrite { cells in if k < cells.count, cells.count > 1 { cells.remove(at: k) } else if k < cells.count { cells[k] = [] } }
         hidden = Set(hidden.filter { $0 != k }.map { $0 > k ? $0 - 1 : $0 })
         if let by = sorted { sorted = by.column == k ? nil : (by.column > k ? by.column - 1 : by.column, by.ascending) }
@@ -513,21 +895,22 @@ enum Delimited {
 
     /// Every line's cells through `change`, written back as one edit. (An empty line stays empty.)
     private func rewrite(_ change: (inout [[UInt16]]) -> Void) {
-        guard !editor.readOnly, last > 0 else { NSSound.beep(); return }
+        guard writable, last > 0 else { NSSound.beep(); return }
         endEditing(commit: true)
         var text = [UInt16]()
         for line in 0..<last {
             if line > 0 { text.append(10) }
-            let l = lines[line]
+            let l = raw(record: line)
             if l.isEmpty { continue }
-            var cells = Delimited.split(l, separator).map { Array(l[$0]) }
+            var cells = format.split(l).map { Array(l[$0]) }
             change(&cells)
             for (i, cell) in cells.enumerated() {
                 if i > 0 { text.append(separator) }
                 text.append(contentsOf: cell)
             }
         }
-        write(Pos(0, 0), Pos(last - 1, lines[last - 1].count), with: String(decoding: text, as: UTF16.self))
+        write(Pos(0, 0), end(last - 1), with: String(decoding: text, as: UTF16.self))
+        records = Delimited.Records(lines, format)
     }
 
     @objc private func addAbove() { add(below: false) }
@@ -535,14 +918,15 @@ enum Delimited {
 
     /// An empty row — a line of separators — beside the cursor's in the file; with no rows, at the end.
     func add(below: Bool, row chosen: Int? = nil) {
+        guard writable else { NSSound.beep(); return }
         endEditing(commit: true)
         let row = order.isEmpty ? -1 : (chosen ?? head.row)
         let line = row >= 0 && row < order.count ? order[row] : last - 1
         let empty = String(repeating: String(decoding: [separator], as: UTF16.self), count: max(0, columns - 1))
-        if below || row < 0 { write(Pos(line, lines[line].count), Pos(line, lines[line].count), with: "\n" + empty) }
-        else { write(Pos(line, 0), Pos(line, 0), with: empty + "\n") }
+        if below || row < 0 { write(end(line), end(line), with: "\n" + empty) }
+        else { write(Pos(self.line(of: line), 0), Pos(self.line(of: line), 0), with: empty + "\n") }
         let new = below || row < 0 ? line + 1 : line
-        rebuild()
+        reloadRecords()
         if let at = order.firstIndex(of: new) { select(Cell(row: at, column: head.column)) }
     }
 
@@ -552,7 +936,7 @@ enum Delimited {
 
     /// From the keys: the chosen rows go — once it is said that they are to.
     func deleteChosen() {
-        guard !order.isEmpty, !editor.readOnly, canvas.window != nil else { NSSound.beep(); return }
+        guard !order.isEmpty, writable, canvas.window != nil else { NSSound.beep(); return }
         endEditing(commit: true)
         let rows = IndexSet(integersIn: chosen.rows)
         canvas.reveal(head)
@@ -560,16 +944,17 @@ enum Delimited {
                            under: canvas.band(rows: chosen.rows), of: canvas) { [weak self] in self?.delete(rows: rows) }
     }
 
-    private func text(line: Int) -> String { String(decoding: lines[line], as: UTF16.self) }
+    private func text(line: Int) -> String { String(decoding: raw(record: line), as: UTF16.self) }
 
     /// Duplicate Line, of rows: a copy of each chosen row under it in the file; the cursor goes to the last copy.
     func duplicate() {
-        guard !order.isEmpty, !editor.readOnly else { NSSound.beep(); return }
+        guard !order.isEmpty, writable else { NSSound.beep(); return }
         endEditing(commit: true)
         let chosenLines = chosen.rows.map { order[$0] }.sorted(by: >), column = head.column
-        for line in chosenLines { write(Pos(line, lines[line].count), Pos(line, lines[line].count), with: "\n" + text(line: line)) }
-        columnsFromText()
-        rebuild()
+        editor.asOneStep {
+            for record in chosenLines { write(end(record), end(record), with: "\n" + text(line: record)) }
+        }
+        reloadRecords()
         // (each copy pushed the lines below it one down: the lowest chosen line's copy is that many further)
         if let low = chosenLines.first, let at = order.firstIndex(of: low + chosenLines.count) { select(Cell(row: at, column: column)) }
     }
@@ -578,19 +963,19 @@ enum Delimited {
     /// Sorted, the table is not in the file's order, and there is no "above" to move to.
     func moveRows(_ d: Int) {
         let rows = chosen.rows
-        guard !order.isEmpty, !editor.readOnly, sorted == nil else { NSSound.beep(); return }
+        guard !order.isEmpty, writable, sorted == nil else { NSSound.beep(); return }
         endEditing(commit: true)
         let first = order[rows.lowerBound], end = order[rows.upperBound]
         let block = (first...end).map { text(line: $0) }.joined(separator: "\n")
         if d < 0 {
             guard first > firstRow else { return }   // (line 0 names the columns)
-            write(Pos(first - 1, 0), Pos(end, lines[end].count), with: block + "\n" + text(line: first - 1))
+            write(Pos(line(of: first - 1), 0), self.end(end), with: block + "\n" + text(line: first - 1))
         } else {
             guard end + 1 < last else { return }
-            write(Pos(first, 0), Pos(end + 1, lines[end + 1].count), with: text(line: end + 1) + "\n" + block)
+            write(Pos(line(of: first), 0), self.end(end + 1), with: text(line: end + 1) + "\n" + block)
         }
         let a = anchor, h = head
-        rebuild()
+        reloadRecords()
         anchor = clamp(Cell(row: a.row + d, column: a.column))
         head = clamp(Cell(row: h.row + d, column: h.column))
         canvas.reveal(head)
@@ -599,12 +984,16 @@ enum Delimited {
     }
 
     func delete(rows: IndexSet) {
+        guard writable else { NSSound.beep(); return }
         endEditing(commit: false)
-        for line in rows.filter({ $0 < order.count }).map({ order[$0] }).sorted(by: >) {
-            if line + 1 < lines.count { write(Pos(line, 0), Pos(line + 1, 0), with: "") }
-            else { write(Pos(line - 1, lines[line - 1].count), Pos(line, lines[line].count), with: "") }
+        editor.asOneStep {
+            for record in rows.filter({ $0 < order.count }).map({ order[$0] }).sorted(by: >) {
+                let start = Pos(line(of: record), 0), next = line(of: record + 1)
+                if next < lines.count { write(start, Pos(next, 0), with: "") }
+                else { write(record > 0 ? end(record - 1) : start, end(record), with: "") }
+            }
         }
-        rebuild()
+        reloadRecords()
         select(head)
     }
 
@@ -618,32 +1007,41 @@ enum Delimited {
 
     var chosenText: String {
         let (rows, cols) = chosen
-        return rows.filter { $0 < order.count }.map { r in cols.map { value(line: order[r], column: $0) }.joined(separator: "\t") }.joined(separator: "\n")
+        return rows.filter { $0 < order.count }.map { r in
+            cols.map { Delimited.clipboard.written(value(line: order[r], column: $0))! }.joined(separator: "\t")
+        }.joined(separator: "\n")
     }
 
-    /// From the cursor right and down: a line a row, a tab a cell. What would fall past the last row is left out.
     func paste() {
         if let text = NSPasteboard.general.string(forType: .string) { paste(text) }
     }
 
     func paste(_ text: String) {
-        guard !order.isEmpty else { return }
+        guard !order.isEmpty, writable else { return }
         let from = Cell(row: chosen.rows.lowerBound, column: chosen.columns.lowerBound)
-        editor.asOneStep {
-            for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() where from.row + i < order.count {
-                for (k, cell) in line.split(separator: "\t", omittingEmptySubsequences: false).enumerated() where from.column + k < columns {
-                    set(row: from.row + i, column: from.column + k, to: String(cell))
+        let source = TextBuffer(string: text), rows = Delimited.Records(source.lines, .clipboard)
+        func visit(_ accept: (Int, Int, String) -> Bool) -> Bool {
+            for i in 0..<min(rows.count, order.count - from.row) {
+                let last = rows.line(i + 1) - 1
+                let l = source.text(Pos(rows.line(i), 0), Pos(last, source.lines.length(last)))
+                let cells = Delimited.clipboard.split(l)
+                for k in 0..<min(cells.count, columns - from.column) {
+                    if !accept(from.row + i, from.column + k, Delimited.clipboard.read(l[cells[k]])) { return false }
                 }
             }
+            return true
         }
+        if format.quote == nil, !visit({ format.written($2) != nil }) { NSSound.beep(); return }
+        editor.asOneStep { _ = visit { set(row: $0, column: $1, to: $2); return true } }
     }
 
     /// Debug: the size, the order, the cursor, the first rows.
     var summary: String {
-        let rows = order.prefix(4).map { line in "\(line + 1): " + (0..<columns).map { value(line: line, column: $0) }.joined(separator: " · ") }
-        return "\(order.count) rows, \(columns) columns [\(titles.joined(separator: " · "))]" + (sorted.map { " by \($0.column)\($0.ascending ? "↑" : "↓")" } ?? "")
+        let rows = order.prefix(4).map { line in "\(self.line(of: line) + 1): " + (0..<columns).map { value(line: line, column: $0) }.joined(separator: " · ") }
+        let names = titles.joined(separator: " · ").replacingOccurrences(of: "\n", with: "↵")
+        return "\(order.count) rows, \(columns) columns [\(names)]" + (sorted.map { " by \($0.column)\($0.ascending ? "↑" : "↓")" } ?? "")
             + (hasHeader ? "" : " no header") + (hidden.isEmpty ? "" : " hidden \(hidden.sorted().map { $0 + 1 })")
-            + " at \(head.row + 1):\(head.column + 1)" + (anchor != head ? " from \(anchor.row + 1):\(anchor.column + 1)" : "") + " top \(canvas.topRow + 1) | " + rows.joined(separator: " | ")
+            + " at \(head.row + 1):\(head.column + 1)" + (anchor != head ? " from \(anchor.row + 1):\(anchor.column + 1)" : "") + " top \(canvas.topRow + 1) | " + rows.joined(separator: " | ").replacingOccurrences(of: "\n", with: "↵")
     }
 }
 
@@ -652,9 +1050,9 @@ enum Delimited {
 /// and beside the rows' numbers; only what is in sight is laid out, however many rows the file has.
 @MainActor final class SheetCanvas: MetalCanvas {
     weak var sheet: Sheet?
-    private var scrollX = 0, scrollY = 0
+    fileprivate var scrollX = 0, scrollY = 0
     private var widths = [Int](), edges = [0]     // each column's width, and where each begins (and the last ends)
-    private var resized = [Int: Int]()            // the columns dragged to a width of their own
+    fileprivate var resized = [Int: Int]()            // the columns dragged to a width of their own
 
     // MARK: Measures (pixels)
 
@@ -724,7 +1122,7 @@ enum Delimited {
             if c == 0xFE0F { i += 1; continue }
             let pair = c & 0xFC00 == 0xD800 && i + 1 < units.count
             let wide = pair || isWideUnit(c)
-            cells.append((c == 9 ? 32 : c, pair ? units[i + 1] : 0, wide ? 2 : 1))
+            cells.append((c == 9 ? 32 : c == 10 ? 0x21B5 : c, pair ? units[i + 1] : 0, wide ? 2 : 1))
             used += wide ? 2 : 1
             i += pair ? 2 : 1
         }
@@ -763,6 +1161,7 @@ enum Delimited {
         var lastColumn = firstColumn
         while lastColumn + 1 < columns, edges[lastColumn + 1] < scrollX + viewW - g { lastColumn += 1 }
         let (chosenRows, chosenColumns) = s.chosen
+        let preview = s.pendingFill
         let found = s.editor.matches
         let many = s.anchor != s.head
 
@@ -774,27 +1173,33 @@ enum Delimited {
                 rect(x, y, edges[chosenColumns.upperBound + 1] - edges[chosenColumns.lowerBound], (chosenRows.count) * rowH, tinted(accent, focused ? 0x30 : 0x1C))
             }
             for r in firstRow...lastRow {
-                let l = s.raw(row: r), cells = Delimited.split(l, s.separator), y = y0 + r * rowH, line = s.order[r]
+                let l = s.raw(row: r), cells = s.format.split(l), y = y0 + r * rowH, record = s.order[r]
                 // What Find found, as in the text: a wash under the piece of the cell that matches.
-                var mi = s.editor.matchIndex(atOrAfter: Pos(line, 0))
-                while mi < found.count, found[mi].line == line {
-                    let m = found[mi]
+                var mi = s.editor.matchIndex(atOrAfter: Pos(s.line(of: record), 0))
+                while mi < found.count, found[mi].line < s.line(of: record + 1) {
+                    let m = found[mi], base = s.offset(of: Pos(m.line, 0), in: record)
                     mi += 1
-                    guard let c = cells.firstIndex(where: { m.start >= $0.lowerBound && m.start <= $0.upperBound }), c >= firstColumn, c <= lastColumn, widths[c] > 0 else { continue }
-                    let cell = l[cells[c]], shown = Array(Delimited.read(cell).utf16)
-                    let a = Delimited.shown(cell, m.start - cells[c].lowerBound), b = Delimited.shown(cell, min(m.end, cells[c].upperBound) - cells[c].lowerBound)
+                    guard let c = cells.firstIndex(where: { base + m.start >= $0.lowerBound && base + m.start <= $0.upperBound }), c >= firstColumn, c <= lastColumn, widths[c] > 0 else { continue }
+                    if preview != nil, chosenRows.contains(r), chosenColumns.contains(c) { continue }
+                    let cell = l[cells[c]], shown = Array(s.format.read(cell).utf16)
+                    let a = s.format.shown(cell, base + m.start - cells[c].lowerBound), b = s.format.shown(cell, min(base + m.end, cells[c].upperBound) - cells[c].lowerBound)
                     let from = displayWidth(shown.prefix(a)) * cw, to = displayWidth(shown.prefix(max(a, b))) * cw, room = widths[c] - 2 * pad
                     rect(x0 + edges[c] + pad + min(from, room), y + (rowH - ch) / 2, min(to, room) - min(from, room), ch, theme.searchMatch)
                 }
-                for c in firstColumn...lastColumn where c < cells.count && !cells[c].isEmpty && widths[c] > 0 && s.editingCell != Sheet.Cell(row: r, column: c) {
-                    text(Delimited.read(l[cells[c]]), x0 + edges[c], y, width: widths[c], theme.fg)
+                for c in firstColumn...lastColumn where widths[c] > 0 && s.editingCell != Sheet.Cell(row: r, column: c) {
+                    if let preview, chosenRows.contains(r), chosenColumns.contains(c) {
+                        text(preview, x0 + edges[c], y, width: widths[c], theme.fg)
+                    } else if c < cells.count, !cells[c].isEmpty {
+                        text(s.format.read(l[cells[c]]), x0 + edges[c], y, width: widths[c], theme.fg)
+                    }
                 }
                 rect(g, y + rowH - hair, min(viewW, x0 + contentW) - g, hair, rule)
             }
             let bottom = min(viewH, y0 + rows * rowH)
             for c in firstColumn...lastColumn where widths[c] > 0 { rect(x0 + edges[c + 1] - hair, h, hair, bottom - h, rule) }
             // The cursor: the one cell the keys act on.
-            let cx = x0 + edges[s.head.column], cy = y0 + s.head.row * rowH, cwidth = widths[s.head.column], t = max(2, Int(scale))
+            let active = preview == nil ? s.head.column : s.editingCell?.column ?? s.head.column
+            let cx = x0 + edges[active], cy = y0 + s.head.row * rowH, cwidth = widths[active], t = max(2, Int(scale))
             let stroke = tinted(accent, focused ? 0xFF : 0x70)
             if s.isEditing { rect(cx, cy, cwidth - hair, rowH - hair, theme.bg) }   // the page under the field typed in
             rect(cx, cy, cwidth - hair, t, stroke); rect(cx, cy + rowH - hair - t, cwidth - hair, t, stroke)
@@ -807,7 +1212,7 @@ enum Delimited {
             for r in firstRow...lastRow {
                 let on = chosenRows.contains(r)
                 if on { rect(0, y0 + r * rowH, g - hair, rowH, tinted(accent, 0x18)) }
-                text(String(s.order[r] + 1), 0, y0 + r * rowH, width: g, tinted(theme.fg, on ? 0xC8 : 0x66), right: true)
+                text(String(s.line(of: s.order[r]) + 1), 0, y0 + r * rowH, width: g, tinted(theme.fg, on ? 0xC8 : 0x66), right: true)
             }
         }
         rect(g - hair, h, hair, viewH - h, rule)
@@ -931,6 +1336,7 @@ enum Delimited {
 
     private var dragging: (column: Int, from: CGFloat, width: Int)?
     private var numbersFrom: Int?
+    private var draggingCells = false
 
     override func resetCursorRects() {
         guard atlas != nil else { return }
@@ -945,6 +1351,7 @@ enum Delimited {
         window?.makeFirstResponder(self)
         dragging = nil
         numbersFrom = nil
+        draggingCells = false
         let p = convert(event.locationInWindow, from: nil)
         switch barUnder(event) {   // the bars lie over the cells: a press there is theirs
         case 1: if let thumb = thumbDown { s.endEditing(commit: true); barDown.take(pointer: Int(p.y * scale), thumb: thumb); dragBars(event) }; return
@@ -953,6 +1360,7 @@ enum Delimited {
         }
         switch place(event) {
         case .cell(let c):
+            draggingCells = event.clickCount == 1
             if event.clickCount == 2 { s.edit(c) } else { s.select(c, extending: event.modifierFlags.contains(.shift)) }
         case .edge(let c):
             if event.clickCount == 2 { resized[c] = nil; layoutColumns(); redraw() }   // back to what its text asks for
@@ -979,6 +1387,7 @@ enum Delimited {
         }
         let inY = Int(p.y * scale) - headH + scrollY, row = min(max(inY / max(1, rowH), 0), max(0, rowCount - 1))
         if let from = numbersFrom { s.selectRows(min(from, row)...max(from, row)); return }
+        guard draggingCells else { return }   // a slight drag on a column name is still only a sort
         let inX = min(max(Int(p.x * scale) - gutterW + scrollX, 0), max(0, contentW - 1))
         let column = edges.lastIndex { $0 <= inX }.map { min($0, widths.count - 1) } ?? 0
         s.select(Sheet.Cell(row: row, column: column), extending: true)
@@ -989,6 +1398,7 @@ enum Delimited {
         if barDown.grab != nil || barAcross.grab != nil { barDown.grab = nil; barAcross.grab = nil; redraw() }
         dragging = nil
         numbersFrom = nil
+        draggingCells = false
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

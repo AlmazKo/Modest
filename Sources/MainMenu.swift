@@ -101,7 +101,7 @@ import AppKit
         _ = menu(String(localized: .menuView)) { m in
             command(m, .toggleSidebar)
             m.addItem(.separator())
-            command(m, .toggleWrap, .toggleLineNumbers, .toggleInvisibles, .toggleMinimap, .toggleStatusBar, .toggleSyntaxErrors, .toggleRenderMarkdown)
+            command(m, .toggleWrap, .toggleLineNumbers, .toggleInvisibles, .toggleMinimap, .toggleStatusBar, .toggleSyntaxErrors, .toggleRenderMarkdown, .toggleSideBySide)
             m.addItem(.separator())
             command(m, .zoomIn, .zoomOut, .zoomReset)
             m.addItem(.separator())

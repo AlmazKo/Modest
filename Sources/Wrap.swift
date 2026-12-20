@@ -10,9 +10,9 @@ final class WrapLayout {
         var count: Int { offsets.count - 1 }
         var height: Int { Int(offsets.last!) }
 
-        mutating func append(_ starts: [Int32]?) {
+        mutating func append(_ starts: [Int32]?, minimum: Int = 0) {
             if let starts, !starts.isEmpty { breaks[count] = starts }
-            offsets.append(offsets.last! + Int32(starts?.count ?? 1))
+            offsets.append(offsets.last! + Int32(max(minimum, starts?.count ?? 1)))
         }
 
         // nil means one row, [] means a hidden line.
@@ -26,14 +26,18 @@ final class WrapLayout {
     private var sums = [Int]()
     private(set) var totalRows = 0
 
-    init(lines: TextLines, cols: Int, hidden: [Bool]? = nil, map: (Int) -> [Int32]?) {
+    init(lines: TextLines, cols: Int, hidden: [Bool]? = nil, alongside: TextLines? = nil, map: (Int) -> [Int32]?) {
         self.cols = cols
         for start in stride(from: 0, to: lines.count, by: 256) {
             var block = Block()
             block.offsets.reserveCapacity(257)
             for i in start..<min(start + 256, lines.count) {
                 if hidden?[i] == true { block.append([]) }
-                else if lines.indexed && lines.length(i) * tabWidth <= cols { block.append(nil) }
+                else if let alongside {
+                    // Reserve the taller wrapped line's height on both sides of a read-only diff.
+                    let other = measure(alongside[i]) { nil }
+                    block.append(measure(lines[i]) { nil }, minimum: other?.count ?? 1)
+                } else if lines.indexed && lines.length(i) * tabWidth <= cols { block.append(nil) }
                 else { block.append(measure(lines[i]) { map(i) }) }
             }
             blocks.append(block)
@@ -42,8 +46,9 @@ final class WrapLayout {
     }
 
     private func measure(_ l: [UInt16], map: () -> [Int32]?) -> [Int32]? {
-        let mapped = l.count > cols || l.contains(124) ? map() : nil
-        guard mapped != nil || l.count > cols || (l.count * tabWidth > cols && l.contains(9)) else { return nil }
+        let mayWrap = l.count > cols || (l.count * tabWidth > cols && l.contains(9))
+        let mapped = mayWrap || l.contains(124) ? map() : nil
+        guard mapped != nil || mayWrap else { return nil }
         let starts = Self.starts(l, cols, mapped)
         return starts.count > 1 ? starts : nil
     }
@@ -167,7 +172,7 @@ final class WrapLayout {
             let c = l[i]
             if let map { v = Int(map[i]) }
             let pair = c & 0xFC00 == 0xD800 && i + 1 < l.count
-            let end = map == nil && c == 9 ? (v / tabWidth + 1) * tabWidth : v + (pair || isWideUnit(c) ? 2 : 1)
+            let end = c == 9 ? (map.map { Int($0[i + 1]) } ?? (v / tabWidth + 1) * tabWidth) : v + (pair || isWideUnit(c) ? 2 : 1)
             while end - rowStart > cols && v > rowStart {
                 let b = lastBreak > rowStart ? lastBreak : v
                 starts.append(Int32(b))

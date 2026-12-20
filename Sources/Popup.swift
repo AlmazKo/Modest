@@ -105,6 +105,49 @@ import AppKit
         override func mouseDown(with event: NSEvent) { onPress?() }
     }
 
+    /// Selectable, scrollable metadata in a Drop.
+    class Info: NSViewController {
+        private let padding: CGFloat
+        private(set) var text: NSAttributedString
+        var textView: NSTextView? { (view as? NSScrollView)?.documentView as? NSTextView }
+
+        init(text: NSAttributedString, width: CGFloat, padding: CGFloat) {
+            self.text = text
+            self.padding = padding
+            super.init(nibName: nil, bundle: nil)
+            sizeToFit(width: width)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        private func sizeToFit(width: CGFloat) {
+            let room = NSSize(width: width - 2 * padding, height: 520)
+            let tall = text.boundingRect(with: room, options: [.usesLineFragmentOrigin, .usesFontLeading]).height.rounded(.up)
+            preferredContentSize = NSSize(width: width, height: min(520, tall + 2 * padding))
+        }
+
+        func update(_ text: NSAttributedString) {
+            self.text = text
+            sizeToFit(width: preferredContentSize.width)
+            textView?.textStorage?.setAttributedString(text)
+        }
+
+        override func loadView() {
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame = NSRect(origin: .zero, size: preferredContentSize)
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.scrollerStyle = .overlay
+            if let textView = scroll.documentView as? NSTextView {
+                textView.isEditable = false
+                textView.isSelectable = true
+                textView.drawsBackground = false
+                textView.textContainerInset = NSSize(width: padding - 5, height: padding)
+                textView.textStorage?.setAttributedString(text)
+            }
+            view = scroll
+        }
+    }
+
     /// A list that drops from a place in the window — the places a name leads to, the outline — in a `Panel`, not in
     /// the system's popover: that one is glass. Gone on Esc, on a click elsewhere, on anything that takes the keyboard.
     @MainActor final class Drop: NSObject, NSWindowDelegate {
@@ -138,8 +181,9 @@ import AppKit
                 x = max(window.frame.minX + 8, min(x, window.frame.maxX - size.width - 8))
             }
             x = max(room.minX + 8, min(x, room.maxX - size.width - 8))
-            var y = above ? by.maxY + 6 : by.minY - 6 - size.height
-            if y < room.minY + 8 { y = min(by.maxY + 6, room.maxY - size.height - 8) }   // no room under it: over it
+            let below = by.minY - 6 - size.height, over = by.maxY + 6
+            let top = room.maxY - size.height - 8
+            let y = below < room.minY + 8 || (above && over <= top) ? min(over, top) : below
             panel.tint(like: view)
             panel.place(NSRect(x: x, y: y, width: size.width, height: size.height))
             if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }

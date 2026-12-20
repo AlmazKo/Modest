@@ -970,6 +970,17 @@
         }
       }
     },
+    "command.toggleSideBySide": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Side by Side"
+          }
+        }
+      }
+    },
     "command.toggleSidebar": {
       "extractionState": "manual",
       "localizations": {
@@ -1333,6 +1344,667 @@
         }
       }
     },
+      "git.added": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Added"
+            }
+          }
+        }
+      },
+      "git.after": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "After"
+            }
+          }
+        }
+      },
+      "git.allFiles": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "All Files"
+            }
+          }
+        }
+      },
+      "git.author": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Author"
+            }
+          }
+        }
+      },
+      "git.authored": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Authored"
+            }
+          }
+        }
+      },
+      "git.before": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Before"
+            }
+          }
+        }
+      },
+      "git.binary": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Binary"
+            }
+          }
+        }
+      },
+      "git.binaryFile": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Binary file"
+            }
+          }
+        }
+      },
+      "git.branches": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Branches"
+            }
+          }
+        }
+      },
+      "git.changesFailed": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Unable to load changes"
+            }
+          }
+        }
+      },
+      "git.columns": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Columns"
+            }
+          }
+        }
+      },
+      "git.commit": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Commit"
+            }
+          }
+        }
+      },
+      "git.commitCount": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "variations": {
+              "plural": {
+                "one": {
+                  "stringUnit": {
+                    "state": "translated",
+                    "value": "%lld commit"
+                  }
+                },
+                "other": {
+                  "stringUnit": {
+                    "state": "translated",
+                    "value": "%lld commits"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "git.commitReview": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Commit Review"
+            }
+          }
+        }
+      },
+      "git.committed": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Committed"
+            }
+          }
+        }
+      },
+      "git.committer": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Committer"
+            }
+          }
+        }
+      },
+      "git.comparing": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Comparing…"
+            }
+          }
+        }
+      },
+      "git.date": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Date"
+            }
+          }
+        }
+      },
+      "git.deleted": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Deleted"
+            }
+          }
+        }
+      },
+      "git.details": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Commit Details"
+            }
+          }
+        }
+      },
+      "git.diff": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Diff"
+            }
+          }
+        }
+      },
+      "git.exitHelp": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Exit Review (Esc)"
+            }
+          }
+        }
+      },
+      "git.exitReview": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Exit Review"
+            }
+          }
+        }
+      },
+      "git.filePosition": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "File %lld of %lld"
+            }
+          }
+        }
+      },
+      "git.hash": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Hash"
+            }
+          }
+        }
+      },
+      "git.history": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Commit History"
+            }
+          }
+        }
+      },
+      "git.historyFailed": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Cannot load history"
+            }
+          }
+        }
+      },
+      "git.historyMenu": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Commit History…"
+            }
+          }
+        }
+      },
+      "git.holdPreview": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "%@ · %lld × %lld — Hold to preview"
+            }
+          }
+        }
+      },
+      "git.imageComparison": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Image comparison"
+            }
+          }
+        }
+      },
+      "git.largeDiff": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Diff exceeds 8 MB"
+            }
+          }
+        }
+      },
+      "git.loading": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Loading…"
+            }
+          }
+        }
+      },
+      "git.missingMessage": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "(No commit message)"
+            }
+          }
+        }
+      },
+      "git.nextCommit": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Next Commit"
+            }
+          }
+        }
+      },
+      "git.nextFile": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Next file"
+            }
+          }
+        }
+      },
+      "git.noChanges": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "No net changes"
+            }
+          }
+        }
+      },
+      "git.noCommits": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "No commits yet"
+            }
+          }
+        }
+      },
+      "git.noFiles": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "No changed files"
+            }
+          }
+        }
+      },
+      "git.noMatches": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "No matching commits"
+            }
+          }
+        }
+      },
+      "git.noText": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "No text changes"
+            }
+          }
+        }
+      },
+      "git.opacity": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Opacity"
+            }
+          }
+        }
+      },
+      "git.opacityValue": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Opacity %lld%%"
+            }
+          }
+        }
+      },
+      "git.overlay": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Overlay"
+            }
+          }
+        }
+      },
+      "git.parent": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Parent"
+            }
+          }
+        }
+      },
+      "git.percentChanged": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "%@%% changed"
+            }
+          }
+        }
+      },
+      "git.previousCommit": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Previous Commit"
+            }
+          }
+        }
+      },
+      "git.previousFile": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Previous file"
+            }
+          }
+        }
+      },
+      "git.readOnly": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Read-only"
+            }
+          }
+        }
+      },
+      "git.review": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Review"
+            }
+          }
+        }
+      },
+      "git.search": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Message or commit hash"
+            }
+          }
+        }
+      },
+      "git.separatePatches": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Cannot combine changes. Showing selected patches separately."
+            }
+          }
+        }
+      },
+      "git.source": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Source"
+            }
+          }
+        }
+      },
+      "git.split": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Split"
+            }
+          }
+        }
+      },
+      "git.tags": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Tags"
+            }
+          }
+        }
+      },
+      "git.threshold": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Threshold"
+            }
+          }
+        }
+      },
+      "git.thresholdValue": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Threshold %lld%%"
+            }
+          }
+        }
+      },
+      "git.time": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Time"
+            }
+          }
+        }
+      },
+      "git.unavailable": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Comparison unavailable"
+            }
+          }
+        }
+      },
+      "git.wipe": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Wipe"
+            }
+          }
+        }
+      },
     "key.space": {
       "extractionState": "manual",
       "localizations": {
@@ -1747,6 +2419,139 @@
           "stringUnit": {
             "state": "translated",
             "value": "(untitled)"
+          }
+        }
+      }
+    },
+    "model.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading 3D model…"
+          }
+        }
+      }
+    },
+    "model.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read 3D geometry"
+          }
+        }
+      }
+    },
+    "model.materials": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Materials"
+          }
+        }
+      }
+    },
+    "model.solid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solid"
+          }
+        }
+      }
+    },
+    "model.display": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display"
+          }
+        }
+      }
+    },
+    "model.dark": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dark background"
+          }
+        }
+      }
+    },
+    "model.wireframe": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wireframe"
+          }
+        }
+      }
+    },
+    "model.views": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Display"
+          }
+        }
+      }
+    },
+    "model.source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Source"
+          }
+        }
+      }
+    },
+    "model.preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show 3D Model"
+          }
+        }
+      }
+    },
+    "model.vertices": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld vertex"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld vertices"
+                }
+              }
+            }
           }
         }
       }
@@ -3014,6 +3819,138 @@
           "stringUnit": {
             "state": "translated",
             "value": "Font size"
+          }
+        }
+      }
+    },
+    "sheet.format": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Table Format"
+          }
+        }
+      }
+    },
+    "sheet.separator": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separator"
+          }
+        }
+      }
+    },
+    "sheet.automatic": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        }
+      }
+    },
+    "sheet.comma": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comma (,)"
+          }
+        }
+      }
+    },
+    "sheet.semicolon": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semicolon (;)"
+          }
+        }
+      }
+    },
+    "sheet.tab": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab"
+          }
+        }
+      }
+    },
+    "sheet.pipe": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pipe (|)"
+          }
+        }
+      }
+    },
+    "sheet.quote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quote character"
+          }
+        }
+      }
+    },
+    "sheet.doubleQuote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Double quote (\")"
+          }
+        }
+      }
+    },
+    "sheet.singleQuote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Single quote (')"
+          }
+        }
+      }
+    },
+    "sheet.noQuotes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        }
+      }
+    },
+    "sheet.unclosed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unclosed quote — table is read-only"
           }
         }
       }

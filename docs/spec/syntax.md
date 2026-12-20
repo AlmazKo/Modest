@@ -17,6 +17,8 @@ A file has one of four modes (`Language`):
 
 How it works: `Language.init(url:lines:bytes:)` selects the mode, `Highlighter` (one per `EditorView`) holds the tree or index and answers all editor syntax questions.
 
+Files with the extensions `.csv`, `.tsv` and `.tab` use `.plain` without language sniffing. Their source views and the minimap use the [table format](views.md) for column colors. Colors cycle through six theme entries. Empty fields advance the cycle. Quoted separators and newlines keep the current color. An edit invalidates continuation positions from the changed line. For a distant jump the skipped lines are scanned in the background and colors refresh on completion.
+
 ## How language is selected
 
 Check order — first match wins:
@@ -296,7 +298,9 @@ Tests — `FoldingTests`.
 - **Navigation**: click or Return moves the caret to the start of the heading line, focuses the editor, and closes the popup. Arrows use system `NSOutlineView`.
 - The list is rebuilt on each display from the buffer text.
 
-How it works: `MarkdownOutline.headings`, `OutlineController`, `AppDelegate.showOutline`.
+The heading list shares the [file tree’s disclosure buttons and indentation](tree.md#what-is-shown-and-in-what-order). It uses headings as row labels and keeps the popup selection style.
+
+How it works: `MarkdownOutline.headings`, `OutlineController`, `TreeOutlineView`, `AppDelegate.showOutline`.
 
 ## Go to Declaration and ⌘ Link
 

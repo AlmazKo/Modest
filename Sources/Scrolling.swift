@@ -108,3 +108,27 @@ func smoothFill(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ radius: Int, _ color: 
     }
     return out
 }
+
+/// Pixel-space gestures for pictures and 3D models. A mouse wheel zooms a model.
+@MainActor class ZoomCanvas: MetalCanvas {
+    var wheelZooms: Bool { false }
+    func magnify(by factor: Double, around point: CGPoint) {}
+    func pan(by dx: Double, _ dy: Double) {}
+
+    func point(_ event: NSEvent) -> CGPoint {
+        let p = convert(event.locationInWindow, from: nil)
+        return CGPoint(x: p.x * scale, y: p.y * scale)
+    }
+
+    /// Two fingers pan; with ⌘ held they zoom about the pointer, as a pinch does.
+    override func scrollWheel(with event: NSEvent) {
+        let step = event.hasPreciseScrollingDeltas ? scale : CGFloat(16 * scale)
+        if event.modifierFlags.contains(.command) || (wheelZooms && !event.hasPreciseScrollingDeltas) {
+            magnify(by: exp(Double(event.scrollingDeltaY) * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1)), around: point(event))
+        } else {
+            pan(by: -Double(event.scrollingDeltaX * step), -Double(event.scrollingDeltaY * step))
+        }
+    }
+
+    override func magnify(with event: NSEvent) { magnify(by: 1 + Double(event.magnification), around: point(event)) }
+}

@@ -162,6 +162,10 @@ enum Settings {
         set { d.set(newValue, forKey: "lineSpacing"); notify() }
     }
 
+    static var sideBySide: Bool {
+        get { d.bool(forKey: "sideBySide") }
+        set { d.set(newValue, forKey: "sideBySide") }
+    }
     static var softWrap: Bool {
         get { d.bool(forKey: "softWrap") }
         set { d.set(newValue, forKey: "softWrap"); notify() }

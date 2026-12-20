@@ -9,7 +9,21 @@ final class RootView: NSView {
             guard editor !== oldValue else { return }
             oldValue.removeFromSuperview()
             addSubview(editor, positioned: .below, relativeTo: bar)
-            editor.isHidden = notice != nil || table != nil
+            editor.isHidden = review != nil || notice != nil || table != nil
+            arrange()
+        }
+    }
+    /// A review covers the current tab without changing its document, cursor or scroll position.
+    var review: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let review {
+                review.wantsLayer = true
+                addSubview(review)
+                tint()
+            }
+            for view in [table, notice, status] { view?.isHidden = review != nil }
+            editor.isHidden = review != nil || notice != nil || table != nil
             arrange()
         }
     }
@@ -27,7 +41,7 @@ final class RootView: NSView {
         didSet {
             oldValue?.removeFromSuperview()
             if let notice { addSubview(notice) }
-            editor.isHidden = notice != nil || table != nil
+            editor.isHidden = review != nil || notice != nil || table != nil
             arrange()
         }
     }
@@ -37,7 +51,7 @@ final class RootView: NSView {
             guard table !== oldValue else { return }
             oldValue?.removeFromSuperview()
             if let table { addSubview(table, positioned: .below, relativeTo: bar) }
-            editor.isHidden = notice != nil || table != nil
+            editor.isHidden = review != nil || notice != nil || table != nil
             arrange()
         }
     }
@@ -95,6 +109,7 @@ final class RootView: NSView {
         let bg = Theme.named(Settings.themeFamily, dark: dark).background
         wash.layer?.backgroundColor = bg.withAlphaComponent(0.86).cgColor
         status?.layer?.backgroundColor = bg.cgColor
+        review?.layer?.backgroundColor = bg.cgColor
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -126,6 +141,9 @@ final class RootView: NSView {
         if let strip {
             place(strip, NSRect(x: 0, y: top, width: bounds.width, height: FindToolbar.stripHeight))
             top += FindToolbar.stripHeight
+        }
+        if let review {
+            place(review, NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top)))
         }
         let bottom = status != nil || keepsStatusRoom ? StatusBar.height : 0
         place(editor, NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - bottom)))

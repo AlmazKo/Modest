@@ -2,6 +2,74 @@ import AppKit
 import ImageIO
 import Metal
 
+/// A decoded file or Git blob. A missing side in a comparison has zero extent.
+struct PictureSource: @unchecked Sendable {
+    var raster: CGImage?
+    var vector: NSImage?
+    var w = 0, h = 0
+    var format = ""
+    var frames = 1
+
+    static func read(_ url: URL, data: Data? = nil, density: Double, maxPixels: Int? = nil) -> PictureSource? {
+        var result = PictureSource()
+        if url.pathExtension.lowercased() == "svg" {
+            let image = if let data { NSImage(data: data) } else { NSImage(contentsOf: url) }
+            if let image, image.size.width >= 1, image.size.height >= 1 {
+                guard image.size.width * density < Double(Int.max), image.size.height * density < Double(Int.max) else { return nil }
+                result.vector = image
+                // A drawing has no pixels of its own: at 100% a point of it is a point of the screen, as a browser shows it.
+                result.w = Int((image.size.width * density).rounded()); result.h = Int((image.size.height * density).rounded())
+                result.format = "SVG"
+            }
+        } else {
+            let source = if let data { CGImageSourceCreateWithData(data as CFData, nil) } else { CGImageSourceCreateWithURL(url as CFURL, nil) }
+            guard let source, CGImageSourceGetCount(source) > 0 else { return nil }
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let side = max(properties?[kCGImagePropertyPixelWidth] as? Int ?? 0, properties?[kCGImagePropertyPixelHeight] as? Int ?? 0)
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: max(side, 1)]
+            if let maxPixels {
+                let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+                let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+                guard height > 0, width <= maxPixels / height else { return nil }
+            }
+            if side > 0, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                result.raster = image
+                result.w = image.width; result.h = image.height
+                result.format = PictureCanvas.name(ofType: CGImageSourceGetType(source) as String?, url)
+                if result.format == "GIF" { result.frames = CGImageSourceGetCount(source) }   // (an icon's many sizes are not frames)
+            }
+        }
+        guard result.w > 0, result.h > 0 else { return nil }
+        if let maxPixels, result.w > maxPixels / result.h { return nil }
+        return result
+    }
+
+    func bitmap(x: Int, y: Int, w: Int, h: Int, zoom: Double, offset: CGPoint = .zero) -> [UInt8]? {
+        guard w > 0, h > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let shownW = Double(self.w) * zoom, shownH = Double(self.h) * zoom
+        let whole = CGRect(x: offset.x - Double(x), y: Double(y + h) - shownH - offset.y, width: shownW, height: shownH)   // (a bitmap's origin is its bottom)
+        let drawn: Bool = bytes.withUnsafeMutableBytes { raw in
+            guard let context = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
+            context.interpolationQuality = zoom >= 1 ? .none : .high
+            if let raster {
+                context.draw(raster, in: whole)
+            } else if let vector {
+                let was = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                vector.draw(in: whole, from: .zero, operation: .sourceOver, fraction: 1)
+                NSGraphicsContext.current = was
+            } else {
+                return false
+            }
+            return true
+        }
+        return drawn ? bytes : nil
+    }
+}
+
 /// A picture file in the editor's place: shown whole when it fits, zoomed and panned when asked, on a chessboard
 /// where it is clear, with a grid of its pixels when they are large enough to tell apart. For looking — nothing
 /// here changes the file. Drawn by the editor's Metal renderer, like the table and the page.
@@ -9,7 +77,7 @@ import Metal
 /// The renderer draws a picture texel for texel, so the picture is not scaled by the GPU: the part of it in sight
 /// (and a margin round it) is set at the zoom's size into a texture — a `tile` — and set again when the zoom
 /// changes or the view is panned out of it.
-@MainActor final class PictureCanvas: MetalCanvas {
+@MainActor final class PictureCanvas: ZoomCanvas {
     let url: URL
     /// The zoom, the toggles or the picture itself changed: the status bar and the toolbar say them.
     var onChange: (() -> Void)?
@@ -17,11 +85,29 @@ import Metal
     var onFail: (() -> Void)?
 
     /// The file names a picture is known by. What is in one is found out when it is read.
-    static let extensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tiff", "tif", "bmp", "ico", "icns", "svg"]
+    nonisolated static let extensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tiff", "tif", "bmp", "ico", "icns", "svg"]
     static func handles(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
 
-    private var raster: CGImage?
-    private var vector: NSImage?   // SVG: drawn afresh at every zoom, so it stays sharp
+    private var source = PictureSource()
+    private(set) var comparison: ImageComparison?
+    var onCancel: (() -> Void)?
+    var mode: ImageComparison.Mode = .wipe {
+        didSet {
+            if (mode == .split) != (oldValue == .split) {
+                let oldWidth = Double(oldValue == .split ? viewW / 2 : viewW)
+                let center = shownW <= oldWidth ? shownW / 2 : panX + oldWidth / 2
+                panX = center - Double(roomW) / 2
+                refit()
+            }
+            redraw()
+            onChange?()
+        }
+    }
+    var splitPosition = 0.5 { didSet { drawWithScreen() } }
+    var opacity = 50 { didSet { drawWithScreen() } }
+    var threshold = 0 { didSet { drawWithScreen() } }
+    var peek: Bool? { didSet { redraw() } }
+    private var roomW: Int { mode == .split ? viewW / 2 : viewW }
     /// The picture's own size, in its pixels (an SVG's: its points, at the screen's density).
     private(set) var pixels = (w: 0, h: 0)
     private(set) var format = ""
@@ -44,41 +130,29 @@ import Metal
         super.init()
         load()
     }
+    init(comparing pair: ImageComparison) {
+        url = pair.url
+        comparison = pair
+        source = pair.after ?? pair.before!
+        pixels = (pair.width, pair.height)
+        format = source.format
+        frames = source.frames
+        super.init()
+    }
+
     required init?(coder: NSCoder) { fatalError() }
 
     // MARK: Reading
 
-    private struct Read: @unchecked Sendable { var raster: CGImage?; var vector: NSImage?; var w = 0, h = 0; var format = ""; var frames = 1 }
-
-    /// Off the main thread: a large photograph takes a moment to decode. Turned the way its EXIF says.
     private func load() {
         let url = url, density = Double(window?.backingScaleFactor ?? Boot.scale)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var read = Read()
-            if url.pathExtension.lowercased() == "svg" {
-                if let image = NSImage(contentsOf: url), image.size.width >= 1, image.size.height >= 1 {
-                    read.vector = image
-                    // A drawing has no pixels of its own: at 100% a point of it is a point of the screen, as a browser shows it.
-                    read.w = Int((image.size.width * density).rounded()); read.h = Int((image.size.height * density).rounded())
-                    read.format = "SVG"
-                }
-            } else if let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0 {
-                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-                let side = max(properties?[kCGImagePropertyPixelWidth] as? Int ?? 0, properties?[kCGImagePropertyPixelHeight] as? Int ?? 0)
-                let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                                                kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: max(side, 1)]
-                if side > 0, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                    read.raster = image
-                    read.w = image.width; read.h = image.height
-                    read.format = PictureCanvas.name(ofType: CGImageSourceGetType(source) as String?, url)
-                    if read.format == "GIF" { read.frames = CGImageSourceGetCount(source) }   // (an icon's many sizes are not frames)
-                }
-            }
+            let read = PictureSource.read(url, density: density)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    guard read.w > 0 else { self.onFail?(); return }
-                    self.raster = read.raster; self.vector = read.vector
+                    guard let read else { self.onFail?(); return }
+                    self.source = read
                     self.pixels = (read.w, read.h); self.format = read.format; self.frames = read.frames
                     self.tile = nil
                     self.refit()
@@ -100,19 +174,28 @@ import Metal
 
     private var shownW: Double { Double(pixels.w) * zoom }
     private var shownH: Double { Double(pixels.h) * zoom }
-    /// The room the picture is fitted into: the view, less a margin round it.
-    private var margin: Double { Double(16 * scale) }
     private var fitZoom: Double {
-        guard loaded, viewW > 0, viewH > 0 else { return 1 }
-        let w = max(1, Double(viewW) - 2 * margin), h = max(1, Double(viewH) - 2 * margin)
-        return min(1, w / Double(pixels.w), h / Double(pixels.h))
+        guard loaded, roomW > 0, viewH > 0 else { return 1 }
+        return min(1, Double(roomW) / Double(pixels.w), Double(viewH) / Double(pixels.h))
     }
+
+    /// Fit resized artwork to the same bounds. Actual size, manual zoom and the pixel diff
+    /// always use original pixel coordinates, including transparent areas outside either revision.
+    private var resizedPair: Bool {
+        guard let a = comparison?.before, let b = comparison?.after else { return false }
+        return a.w != b.w || a.h != b.h
+    }
+    private var alignToFit: Bool { fits && mode != .diff && resizedPair }
+    private func fittedScale(_ source: PictureSource) -> Double {
+        min(shownW / Double(source.w), shownH / Double(source.h))
+    }
+
     /// Where the picture's corner is on screen: in the middle when it is smaller than the view, panned when it is larger.
-    private var originX: Double { shownW <= Double(viewW) ? ((Double(viewW) - shownW) / 2).rounded() : -panX }
+    private var originX: Double { shownW <= Double(roomW) ? ((Double(roomW) - shownW) / 2).rounded() : -panX }
     private var originY: Double { shownH <= Double(viewH) ? ((Double(viewH) - shownH) / 2).rounded() : -panY }
 
     private func clampPan() {
-        panX = min(max(0, panX), max(0, shownW - Double(viewW))).rounded()
+        panX = min(max(0, panX), max(0, shownW - Double(roomW))).rounded()
         panY = min(max(0, panY), max(0, shownH - Double(viewH))).rounded()
     }
 
@@ -126,7 +209,8 @@ import Metal
     private func setZoom(_ z: Double, around at: CGPoint? = nil) {
         guard loaded else { return }
         let to = min(max(z, PictureCanvas.stops.first!), PictureCanvas.stops.last!)
-        let p = at ?? CGPoint(x: Double(viewW) / 2, y: Double(viewH) / 2)
+        var p = at ?? CGPoint(x: Double(roomW) / 2, y: Double(viewH) / 2)
+        if mode == .split, p.x >= Double(viewW - roomW) { p.x -= Double(viewW - roomW) }
         let ix = (Double(p.x) - originX) / zoom, iy = (Double(p.y) - originY) / zoom
         zoom = to
         fits = false
@@ -148,60 +232,62 @@ import Metal
         onChange?()
     }
     /// The button between the two: the whole picture, or its real size.
-    func toggleFit() { if fits || abs(zoom - fitZoom) < 0.0005 { setZoom(1) } else { fit() } }
+    func toggleFit() { if offersActualSize { setZoom(1) } else { fit() } }
     /// The button shows what a press of it gives: true — the real size, false — the whole picture.
-    var offersActualSize: Bool { fits || abs(zoom - fitZoom) < 0.0005 }
+    var offersActualSize: Bool { fits || (!resizedPair && abs(zoom - fitZoom) < 0.0005 && zoom != 1) }
 
     /// Both are remembered for the next picture — but not when a test switches them: a test run shares the user's settings.
     var chessboard = Settings.pictureChessboard { didSet { if !quiet { Settings.pictureChessboard = chessboard }; redraw(); onChange?() } }
     var grid = Settings.pictureGrid { didSet { if !quiet { Settings.pictureGrid = grid }; redraw(); onChange?() } }
     private var quiet = false
 
-    override func sizeChanged() { refit() }
+    override func sizeChanged() {
+        let oldZoom = zoom
+        refit()
+        if zoom != oldZoom { onChange?() }
+    }
     override func styleChanged(atlasChanged: Bool) { tile = nil }
 
     // MARK: The tile
 
-    private struct Tile { var texture: MTLTexture; var zoom: Double; var x: Int, y: Int, w: Int, h: Int }
+    var delta: ImageComparison.Delta?
+    private struct Tile {
+        var texture: MTLTexture
+        var before: MTLTexture?, mask: MTLTexture?
+        var zoom: Double
+        var aligned: Bool
+        var x: Int, y: Int, w: Int, h: Int
+    }
     private var tile: Tile?
 
     /// The texture with the part of the shown picture from (x, y), `w` by `h` screen pixels. Above its real size a
     /// picture is not smoothed: its pixels are what is looked at.
-    private func render(x: Int, y: Int, w: Int, h: Int) -> MTLTexture? {
-        guard w > 0, h > 0 else { return nil }
-        var bytes = [UInt8](repeating: 0, count: w * h * 4)
-        let whole = CGRect(x: -Double(x), y: -(shownH - Double(y) - Double(h)), width: shownW, height: shownH)   // (a bitmap's origin is its bottom)
-        let drawn: Bool = bytes.withUnsafeMutableBytes { raw in
-            guard let context = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
-            context.interpolationQuality = zoom >= 1 ? .none : .high
-            if let raster {
-                context.draw(raster, in: whole)
-            } else if let vector {
-                let was = NSGraphicsContext.current
-                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-                vector.draw(in: whole, from: .zero, operation: .sourceOver, fraction: 1)
-                NSGraphicsContext.current = was
-            } else {
-                return false
-            }
-            return true
+    private func render(_ source: PictureSource, x: Int, y: Int, w: Int, h: Int) -> MTLTexture? {
+        var factor = zoom, offset = CGPoint.zero
+        if alignToFit {
+            factor = fittedScale(source)
+            offset = CGPoint(x: (shownW - Double(source.w) * factor) / 2, y: (shownH - Double(source.h) * factor) / 2)
         }
+        guard let bytes = source.bitmap(x: x, y: y, w: w, h: h, zoom: factor, offset: offset) else { return nil }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-        guard drawn, let made = GPU.device.makeTexture(descriptor: d) else { return nil }
+        guard let made = GPU.device.makeTexture(descriptor: d) else { return nil }
         bytes.withUnsafeBytes { made.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
         return made
     }
 
     /// The tile that covers what is in sight, made if the one there does not.
     private func tile(covering x: Int, _ y: Int, _ w: Int, _ h: Int) -> Tile? {
-        if let tile, tile.zoom == zoom, x >= tile.x, y >= tile.y, x + w <= tile.x + tile.w, y + h <= tile.y + tile.h { return tile }
+        if let tile, tile.zoom == zoom, tile.aligned == alignToFit, x >= tile.x, y >= tile.y, x + w <= tile.x + tile.w, y + h <= tile.y + tile.h { return tile }
         // A quarter of the view more on every side, so that a short pan stays within it.
-        let padX = viewW / 4, padY = viewH / 4
+        let padX = roomW / 4, padY = viewH / 4
         let x0 = max(0, x - padX), y0 = max(0, y - padY)
         let x1 = min(Int(shownW.rounded(.up)), x + w + padX), y1 = min(Int(shownH.rounded(.up)), y + h + padY)
-        guard let texture = render(x: x0, y: y0, w: x1 - x0, h: y1 - y0) else { return nil }
-        tile = Tile(texture: texture, zoom: zoom, x: x0, y: y0, w: x1 - x0, h: y1 - y0)
+        guard let texture = render(source, x: x0, y: y0, w: x1 - x0, h: y1 - y0) else { return nil }
+        var prior: MTLTexture?
+        if let pair = comparison, pair.paired, let old = pair.before {
+            prior = render(old, x: x0, y: y0, w: x1 - x0, h: y1 - y0)
+        }
+        tile = Tile(texture: texture, before: prior, zoom: zoom, aligned: alignToFit, x: x0, y: y0, w: x1 - x0, h: y1 - y0)
         return tile
     }
 
@@ -209,7 +295,19 @@ import Metal
 
     private var down = ScrollBar(), across = ScrollBar()
     private var thumbDown: (at: Int, length: Int)? { ScrollBar.thumb(content: Int(shownH), room: viewH, offset: Int(panY), origin: 0, scale: scale) }
-    private var thumbAcross: (at: Int, length: Int)? { ScrollBar.thumb(content: Int(shownW), room: viewW, offset: Int(panX), origin: 0, scale: scale) }
+    private var thumbAcross: (at: Int, length: Int)? { ScrollBar.thumb(content: Int(shownW), room: roomW, offset: Int(panX), origin: 0, scale: scale) }
+
+    private var wipeBounds: ClosedRange<Int> {
+        let start = max(0, Int(originX))
+        return start...max(start, min(roomW, Int(originX) + Int(ceil(shownW))))
+    }
+
+    private var cut: Int {
+        let bounds = wipeBounds
+        return bounds.lowerBound + Int((Double(bounds.upperBound - bounds.lowerBound) * splitPosition).rounded())
+    }
+
+    private var wiping: Bool { mode == .wipe && comparison?.paired == true && peek == nil }
 
     override func build() {
         inst.removeAll(keepingCapacity: true)
@@ -223,7 +321,7 @@ import Metal
         }
         // The picture's place on screen, and the part of that in sight.
         let ox = Int(originX), oy = Int(originY), sw = Int(shownW.rounded(.up)), sh = Int(shownH.rounded(.up))
-        let left = max(0, ox), top = max(0, oy), right = min(viewW, ox + sw), bottom = min(viewH, oy + sh)
+        let left = max(0, ox), top = max(0, oy), right = min(roomW, ox + sw), bottom = min(viewH, oy + sh)
         guard right > left, bottom > top else { return }
         if chessboard {
             // Light and dark squares, from the picture's own corner — they pan with it.
@@ -245,9 +343,34 @@ import Metal
         let ground = inst.count
         if let tile = tile(covering: left - ox, top - oy, right - left, bottom - top) {
             if ground > 0 { batches.append(GPU.Batch(count: ground, atlas: atlas.texture, pictures: atlas.pictures)) }
-            inst.append(Instance(x: Float(left), y: Float(top), w: Float(right - left), h: Float(bottom - top),
-                                 u: Float(left - ox - tile.x), v: Float(top - oy - tile.y), color: 0xFFFF_FFFF, pad: 1))
-            batches.append(GPU.Batch(count: 1, atlas: atlas.texture, pictures: tile.texture))
+            func image(_ texture: MTLTexture, from x: Int, to end: Int, prior: MTLTexture? = nil,
+                       kind: UInt32 = 1, color: UInt32 = 0xFFFF_FFFF) {
+                guard end > x else { return }
+                inst.append(Instance(x: Float(x), y: Float(top), w: Float(end - x), h: Float(bottom - top),
+                                     u: Float(x - ox - tile.x), v: Float(top - oy - tile.y), color: color, pad: kind))
+                batches.append(GPU.Batch(count: 1, atlas: prior ?? atlas.texture, pictures: texture, comparing: prior != nil))
+            }
+            if let before = tile.before, peek == nil {
+                switch mode {
+                case .wipe:
+                    image(before, from: left, to: cut)
+                    image(tile.texture, from: cut, to: right)
+                case .split:
+                    image(before, from: left, to: right)
+                case .overlay:
+                    image(tile.texture, from: left, to: right, prior: before, kind: 2, color: rgb(0, UInt32(ImageComparison.Delta.limit(opacity))))
+                case .diff:
+                    if tile.mask == nil {
+                        self.tile?.mask = delta?.texture(x: tile.x, y: tile.y, w: tile.w, h: tile.h, zoom: zoom)
+                    }
+                    if let mask = self.tile?.mask {
+                        image(tile.texture, from: left, to: right, prior: mask, kind: 3,
+                              color: rgb(0xF42678, UInt32(ImageComparison.Delta.limit(threshold))))
+                    } else { image(tile.texture, from: left, to: right) }
+                }
+            } else {
+                image(peek == false ? tile.before ?? tile.texture : tile.texture, from: left, to: right)
+            }
         }
         if grid, zoom >= PictureCanvas.gridFrom {
             // A line at every pixel's edge, and round the picture.
@@ -267,67 +390,98 @@ import Metal
                 row += 1
             }
         }
+        if mode == .split, let tile, let before = tile.before {
+            // Duplicate the first pane's geometry, including the checkerboard and pixel grid.
+            // Only the image texture differs. Both panes share the same origin and zoom.
+            let count = inst.count
+            let lines = count - ground - 1
+            if lines > 0 { batches.append(GPU.Batch(count: lines, atlas: atlas.texture, pictures: atlas.pictures)) }
+            for i in 0..<count {
+                var copy = inst[i]
+                copy.x += Float(viewW - roomW)
+                inst.append(copy)
+            }
+            if ground > 0 { batches.append(GPU.Batch(count: ground, atlas: atlas.texture, pictures: atlas.pictures)) }
+            batches.append(GPU.Batch(count: 1, atlas: atlas.texture, pictures: peek == false ? before : tile.texture))
+            rect(roomW, 0, 1, viewH, theme.fg & 0x00FF_FFFF | 0x4400_0000)
+        }
+        if wiping {
+            let x = cut, y = (top + bottom) / 2, r = Int(12 * scale)
+            rect(x - 2, top, 5, bottom - top, rgb(0, 90))
+            rect(x - 1, top, 2, bottom - top, rgb(0xFFFFFF))
+            inst += smoothFill(x - r - 1, y - r - 1, 2*r + 2, 2*r + 2, r + 1, rgb(0, 90))
+            inst += smoothFill(x - r, y - r, 2*r, 2*r, r, rgb(0xFFFFFF))
+            for side in [-1, 1] {
+                for i in -r/4...r/4 {
+                    rect(x + side * (r/2 - abs(i)) - 1, y + i, 3, 1, rgb(0x252A31))
+                }
+            }
+        }
         if let thumbDown { inst.append(contentsOf: down.fill(edge: viewW, thumb: thumbDown, ink: theme.fg, scale: scale)) }
-        if let thumbAcross { inst.append(contentsOf: across.fill(edge: viewH, thumb: thumbAcross, ink: theme.fg, scale: scale, across: true)) }
+        if let thumbAcross {
+            inst.append(contentsOf: across.fill(edge: viewH, thumb: thumbAcross, ink: theme.fg, scale: scale, across: true))
+            if mode == .split {
+                let other = (at: thumbAcross.at + viewW - roomW, length: thumbAcross.length)
+                inst.append(contentsOf: across.fill(edge: viewH, thumb: other, ink: theme.fg, scale: scale, across: true))
+            }
+        }
         let batched = batches.reduce(0) { $0 + $1.count }
         if !batches.isEmpty, inst.count > batched { batches.append(GPU.Batch(count: inst.count - batched, atlas: atlas.texture, pictures: atlas.pictures)) }
     }
 
     // MARK: The mouse and the keys
 
-    private func pan(by dx: Double, _ dy: Double) {
+    override func pan(by dx: Double, _ dy: Double) {
         guard loaded else { return }
         panX += dx; panY += dy
         clampPan()
         drawWithScreen()
     }
 
-    private func point(_ event: NSEvent) -> CGPoint {
-        let p = convert(event.locationInWindow, from: nil)
-        return CGPoint(x: p.x * scale, y: p.y * scale)
-    }
+    override func magnify(by factor: Double, around point: CGPoint) { setZoom(zoom * factor, around: point) }
 
-    /// Two fingers pan; with ⌘ held they zoom about the pointer, as a pinch does.
-    override func scrollWheel(with event: NSEvent) {
-        let step = event.hasPreciseScrollingDeltas ? scale : CGFloat(16 * scale)
-        if event.modifierFlags.contains(.command) {
-            setZoom(zoom * exp(Double(event.scrollingDeltaY) * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1)), around: point(event))
-        } else {
-            pan(by: -Double(event.scrollingDeltaX * step), -Double(event.scrollingDeltaY * step))
-        }
-    }
-
-    override func magnify(with event: NSEvent) { setZoom(zoom * (1 + Double(event.magnification)), around: point(event)) }
-
-    private enum Drag { case picture(CGPoint), down, across }
+    private enum Drag { case picture(CGPoint), down, across(Int), wipe }
     private var drag: Drag?
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = point(event)
         if event.clickCount == 2 { toggleFit(); return }
-        if let thumbDown, Int(p.x) >= viewW - ScrollBar.reach(scale) {
+        let onPicture = p.y >= originY && p.y < originY + shownH && wipeBounds.contains(Int(p.x))
+        if wiping, onPicture, shownW <= Double(roomW), shownH <= Double(viewH) {
+            drag = .wipe
+            NSCursor.resizeLeftRight.set()
+            mouseDragged(with: event)
+        } else if wiping, abs(Int(p.x) - cut) <= Int(15 * scale) {
+            drag = .wipe
+            NSCursor.resizeLeftRight.set()
+        } else if let thumbDown, Int(p.x) >= viewW - ScrollBar.reach(scale) {
             down.take(pointer: Int(p.y), thumb: thumbDown); drag = .down
             mouseDragged(with: event)
         } else if let thumbAcross, Int(p.y) >= viewH - ScrollBar.reach(scale) {
-            across.take(pointer: Int(p.x), thumb: thumbAcross); drag = .across
+            let offset = mode == .split && Int(p.x) >= viewW - roomW ? viewW - roomW : 0
+            across.take(pointer: Int(p.x) - offset, thumb: thumbAcross); drag = .across(offset)
             mouseDragged(with: event)
         } else {
             drag = .picture(p)
-            if shownW > Double(viewW) || shownH > Double(viewH) { NSCursor.closedHand.set() }
+            if shownW > Double(roomW) || shownH > Double(viewH) { NSCursor.closedHand.set() }
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
         let p = point(event)
         switch drag {
+        case .wipe:
+            let bounds = wipeBounds
+            let fraction = (p.x - Double(bounds.lowerBound)) / Double(max(1, bounds.upperBound - bounds.lowerBound))
+            splitPosition = min(1, max(0, fraction))
         case .picture(let from):   // the picture is taken hold of and moved
             drag = .picture(p)
             pan(by: Double(from.x - p.x), Double(from.y - p.y))
         case .down:
             if let thumbDown, let to = down.offset(pointer: Int(p.y), thumb: thumbDown.length, content: Int(shownH), room: viewH, origin: 0) { panY = Double(to); pan(by: 0, 0) }
-        case .across:
-            if let thumbAcross, let to = across.offset(pointer: Int(p.x), thumb: thumbAcross.length, content: Int(shownW), room: viewW, origin: 0) { panX = Double(to); pan(by: 0, 0) }
+        case .across(let offset):
+            if let thumbAcross, let to = across.offset(pointer: Int(p.x) - offset, thumb: thumbAcross.length, content: Int(shownW), room: roomW, origin: 0) { panX = Double(to); pan(by: 0, 0) }
         case nil: break
         }
     }
@@ -339,7 +493,21 @@ import Metal
         redraw()
     }
 
-    override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, let onCancel { onCancel(); return }
+        if event.keyCode == 49, comparison?.paired == true {
+            peek = event.modifierFlags.contains(.shift)
+            return
+        }
+        interpretKeyEvents([event])
+    }
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49, peek != nil { peek = nil } else { super.keyUp(with: event) }
+    }
+    override func resignFirstResponder() -> Bool {
+        if peek != nil { peek = nil }
+        return super.resignFirstResponder()
+    }
     private var keyStep: Double { Double(40 * scale) }
     override func moveUp(_ sender: Any?) { pan(by: 0, -keyStep) }
     override func moveDown(_ sender: Any?) { pan(by: 0, keyStep) }
@@ -370,9 +538,15 @@ import Metal
     /// "PNG, 100%" — and that only the first of several frames is shown.
     var zoomStatus: String {
         guard loaded else { return "" }
-        let percent = zoom * 100
-        let shown = percent >= 10 || percent == percent.rounded() ? "\(Int(percent.rounded()))%" : String(format: "%.1f%%", percent)
-        return format + (frames > 1 ? " (1/\(frames))" : "") + ", " + shown
+        func label(_ factor: Double) -> String {
+            let percent = factor * 100
+            return percent >= 10 || percent == percent.rounded() ? "\(Int(percent.rounded()))%" : String(format: "%.1f%%", percent)
+        }
+        if alignToFit, let a = comparison?.before, let b = comparison?.after {
+            let before = label(fittedScale(a)), after = label(fittedScale(b))
+            if before != after { return before + " / " + after }
+        }
+        return format + (frames > 1 ? " (1/\(frames))" : "") + ", " + label(zoom)
     }
 
     /// Debug: the picture, its zoom, what is switched on, where the view stands and how many rectangles the frame took.

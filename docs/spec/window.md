@@ -10,7 +10,7 @@ Modest is a small macOS text editor built with AppKit, a Metal text renderer, an
 
 - Features must serve the open file or folder tree. Until a feature is opened, it must add no cost to startup, typing, or memory use.
 - The target for the window and first frame is about 110 ms. The target for input is under 1 ms. Expensive work runs off the main thread after the first frame.
-- Git integration shows the current branch, change markers, and a popup with the changes. Use the terminal for commits, staging, branch management, push, and the commit graph. Modest has no separate changes panel.
+- Git integration shows the current branch, change markers, a change popup and read-only commit history with diffs. Use the terminal for commits, staging, branch management, push, and the commit graph. Modest has no separate changes panel.
 - Scripts run in the user’s terminal. Modest has no embedded console, process manager, agent chat, or task panel.
 - Editing behavior, command names, and shortcuts follow IntelliJ IDEA. The toolbar uses standard monochrome Mac buttons, like Xcode.
 
@@ -70,7 +70,9 @@ On the right, in this order (`FindToolbar.order`):
 | Errors (`errors`, red ⚠) | Syntax errors menu «line:column message», up to 60 lines, then «…and N more»; selection jumps to the error. Tooltip — how many errors or error under the caret | The file has syntax errors and the file is shown |
 | Run ▶ (`run`) | Runs the file in the terminal; above `package.json` and `Makefile` — a drop-down list of targets (capsule with an arrow). Tooltip — «Run in the terminal: <command>» | The file can be run (see «Run») |
 | Add Row + (`addrow`) | New table row below the current one | CSV/TSV shown as a table |
-| Formatting (`render`) | Toggles `renderMarkdown`. Markdown: `</>`, strikethrough, while markup is hidden. CSV/TSV: `tablecells`, filled, while the table is shown | File is Markdown, CSV or TSV |
+| Table Format (`tableformat`) | Choose the separator, quote character and header setting for this tab | CSV/TSV shown as a table |
+| Model Display (`model`) | Choose Materials, Solid or Wireframe under Display, or toggle Dark background | A 3D scene has loaded |
+| Formatting (`render`) | Toggles `renderMarkdown`. Markdown: `</>`, strikethrough, while markup is hidden. CSV/TSV: `tablecells`, filled, while the table is shown | File is Markdown, CSV, TSV, SVG or a text model |
 | File Structure (`outline`, list) | Markdown file headings in a popup under the button | Markdown only |
 | Search (`search`, magnifying glass) | Opens and closes the file search bar (⌘F only opens) | Always |
 
@@ -126,6 +128,7 @@ The menu is built from a list of commands (`Command`), keys are provided by the 
 | | Next / Previous Highlighted Error | F2 / ⇧F2 | |
 | View | Project Files | ⌘1 | Sidebar; disabled if no folder is open |
 | | Soft Wrap, Line Numbers, Show Invisibles, Minimap, Status Bar, Syntax Check, Render Markdown | none | Checkboxes; Render Markdown is disabled if the file has no content to render |
+| | Side by Side | none | Checkable in a text diff, also available from either pane’s context menu |
 | | Bigger / Smaller / Actual Size | ⌃⇧. / ⌃⇧, / ⌘0 | Font size ±1 and 12 pt; on Markdown pages — page size ±1 and 15 pt |
 | | Collapse / Expand / Collapse All / Expand All | ⌘− / ⌘= / ⇧⌘− / ⇧⌘= | Folding |
 | Window | Minimize / Zoom | ⌘M / — | |
@@ -145,6 +148,8 @@ How it works: `MainMenu.build(delegate:keymap:)`, `Command` (header and selector
 ## Status Bar
 
 Thin strip at the bottom of the window, like in IDEA. Disabled by default; enabled via View → Status Bar (`statusBar`).
+
+The 3D preview shows vertex count, file format and zoom.
 
 From right to left from the right edge: **encoding**, **position**, **total count**; to the left — **warning**.
 
@@ -239,7 +244,7 @@ Show Invisibles and Syntax Check are in the window and in the View menu — this
 
 - At the top **keymap selection**: IntelliJ IDEA (macOS), Visual Studio Code (macOS), Sublime Text (macOS), below the line — custom. Selection immediately rebuilds the menu.
 - Below are buttons: **Duplicate…** — custom keymap, a copy of the selected one: prompts for a name (suggests “… copy”; if taken, appends a number; if empty, beeps) and immediately selects it; **Delete…** — only for custom keymaps, with confirmation; the built-in keymap it was derived from becomes selected; **Restore Defaults…** (with confirmation) — restores keys of the built-in keymap, or for custom ones, those of the keymap it was derived from.
-- Commands by groups: File, Edit, Lines, Find, Navigate, View, Tabs; each has a button showing keys or “None”.
+- Commands by groups: File, Edit, Lines, Find, Navigate, View, Tabs; each has a button showing keys or “None”. The minus key appears as − in shortcut labels. Its stored binding and keyboard input still use the hyphen key.
 - **Clicking a button — “Press shortcut…”**, the next combination becomes the command’s key. ⌫ removes the key, Esc leaves it as was. Valid are combinations with ⌘, ⌃ or ⌥, or a key that prints nothing (F-keys, arrows); otherwise, a beep.
 - **A combination taken by another command moves to the new one**, the old one loses the key.
 - During recording, ⌘-combinations do not go to menus: recording ⌘D does not duplicate the line.
@@ -253,6 +258,8 @@ One panel above the window with two tabs, like Search Everywhere in IDEA: **File
 **Where it searches**: folder in the sidebar; without a folder — the git repository containing the file; without a repository — the file’s folder. No folder or file — beep. The path is shown next to the tabs.
 
 **Panel**: width is window width minus 80, from 520 to 780 pt; height 440 pt (Files) or 640 pt (Text); 76 pt below the top of the window, centered. Tabs and path at the top, then a field, a list, in Text a file preview under the list, at the bottom a status line: count on the left, path of the selected on the right (`path` or `path:line`).
+
+The preview draws its background inside the card. The 40 pt shadow margin stays transparent while the preview is visible and after switching back to Files.
 
 | Key | Action |
 |---|---|
@@ -345,9 +352,26 @@ Modest asks git and changes nothing in it: all calls are read commands with `--n
 
 **Branch**:
 
-- With an open folder — the second line below the folder path in the sidebar; this is the folder's repository branch, and it is absent if the folder is not in a repository, regardless of where the file is located.
+- With an open folder — in the [Git footer](tree.md#git-footer) at the bottom of the sidebar. Only the open folder determines which repository supplies the branch, even when viewing a file from another repository.
 - File opened without a folder — at the right edge of the tab bar, with a branch icon.
 - HEAD is not on a branch — the first 7 characters of the hash.
+
+**Commit History and Review**
+
+- Click the clock beside the branch in the sidebar. The compact panel lists commits reachable from the current HEAD of the folder’s repository, including changes outside the open subfolder. Each opening takes a fresh snapshot of HEAD for all pages and searches.
+- Search by case-insensitive literal text in commit messages or by a unique hash prefix of at least four characters. The first result is selected. Use the up and down arrows to move through results.
+- The panel shows a spinner while loading. History searches run separately from working tree queries. Editing the query or closing the panel stops the previous Git command. Scrolling near the last 15 rows fetches another 100 commits automatically and preserves the selection. There is no total in the footer.
+- The upper-right Columns menu toggles Hash, Author, Date and Time. The subject is always visible. Hash and Date start enabled. Choices persist in `commitColumns`.
+- Double-click a row, press Return or click Review. Shift-click selects a range and Command-click toggles individual commits. Only selected commits contribute files. Review combines changes to the same file into one tree entry and one diff. A chain of changes compares the version before the first change with the final version. Line totals reflect the resulting diff.
+- If an unselected commit also edits the file, Modest replays the selected changes in a private temporary directory and removes it afterward. If they cannot be combined cleanly, the same tab shows separate patches with commit headings. The checkout, index and Git objects stay untouched.
+- Review shows committed changes in the [same tree as local changes](tree.md#commit-review-in-the-tree) and temporarily replaces the editor with the diff. The sidebar shows the selected hash or endpoint hashes in place of the branch, with the active commit’s date and time to the minute on the right. The caption shows the subject for one commit and the selection count for multiple commits. Use the chevrons beside the hash to step through the branch or the selected commits. Click the caption or ⓘ for a scrollable panel with messages, tags and metadata for every selected commit. Hover for just the active commit. The diff starts immediately below the tabs or the active Find strip. Select a file or use the chevrons to the left of the file path to see the diff. The default unified layout has old and new line numbers. Git compares each commit with its first parent, or the empty tree for a root commit. Supported pictures open in [image comparison](views.md#image-comparison). Other binary files and text patches larger than 8 MiB show a notice.
+- Choose **View → Side by Side** or right-click inside a text diff and choose **Side by Side**. Uncheck it to return to the unified layout. The choice is saved in `sideBySide` for subsequent reviews and applies to SVG Source too. It leaves the image comparison controls unchanged.
+- The left pane shows the previous revision and the right pane shows the result. They share the same tab, vertical and horizontal scrolling and status bar. Aligned changes keep their own line numbers and syntax colors. Short replacements also highlight the words that changed. Extra space for an insertion, deletion or a longer wrapped line keeps subsequent lines aligned. Copy uses the selected revision and skips alignment gaps.
+- Find searches the unified patch in both layouts. It visits removed and added lines and counts each shared line once. A selected match appears in its corresponding pane.
+- Review highlights deleted lines using the old path and source, and added and context lines using the new path and source. Both sides use the editor’s syntax colors over the diff backgrounds. For source blobs above 1 MiB or patches shown separately, highlighting uses the hunks on each side and can lack context outside them.
+- Review omits Git headers, line prefixes and missing-newline annotations. A thin rule separates noncontiguous hunks. Find and Copy use the displayed text, preserving source operators, indentation and tab stops. Changes with no text hunks show “No text changes”.
+- [Diff tabs](../tabs.md#commit-review-tabs) share the toolbar with document tabs. Double-click a file or tab to keep its diff. Find searches the active text diff, including Source for SVG. Picture previews replace Find with the [picture controls](views.md#picture), including for added and deleted images. Closing other tabs keeps the active diff and its view settings. Selecting a document restores its toolbar controls and leaves the review tree in place.
+- Click × beside the timestamp at the bottom of the Git island or press Escape to exit review. ⌘W closes one tab and exits review when the last diff closes. Click the hash to reopen the picker. The ± button returns with its previous state on exit. Review leaves the working tree and index untouched.
 
 **Change markers in the gutter** — only against HEAD; a non-versioned file highlights nothing:
 
@@ -392,6 +416,9 @@ Debug launch: `MODEST_DUMP=<file>` and `MODEST_DO="step,step,…"`; override set
 | Settings | `MODEST_SETTINGS=<png>`, `MODEST_SETTINGS_ROW=0\|1` | screenshot of settings window |
 | Folder search | `gotofile:<text>`, `findinfiles:<text>`, `searchmask:<mask>`, `searchopt:0\|1\|2`, `searchkey:down\|up\|tab\|enter\|esc`, `searchbutton`, then `wait:` | `@search` — tab, folder, query, status, location, preview and lines (found in `{}`, selected — `<`); `<png>.search.png`, `<png>.preview.png` |
 | Run | `run`, `runpick:N` | `@run` — `[command]`, `button`, `targets: name = command`, `ran in <terminal>: <command> via <.command path>`; terminal does not open |
+| Commit history | `commits`, `commits:<query>`, `commits:bottom`, `commits:select:1:3`, `commits:double:2`, `commits:review`, `commits:esc`, `review:N`, `review:next`, `review:prev`, `review:older`, `review:newer`, `review:info`, `review:caption`, `review:done`, `treedo:exitreview`, `treedo:doubleclick`, `tab:N`, `closetab`. Wait for the Git branch, history results and displayed diff with `wait:branch`, `wait:history` and `wait:patch`. | `@commits`, `@reference`, `@commitnav`, `@caption`, `@captiontip`, `@commitinfo`, `@review`, `<png>.commit.png` |
+| Text diff layout | After `wait:patch`, use `review:split` (context menu), `review:splitLeft` (left pane) or `review:splitView` (View menu). Wait for `wait:split` when turning on. Use `review:scroll:N` to scroll from the left. Launch with `-sideBySide YES` to start in this layout. | `@pane`, `@before`, `@after`, `<png>.diff.before.png`, `<png>.diff.after.png` |
+| Image comparison | After `wait:patch`, use `wait:comparison` for a pair. Try `review:image:wipe:30`, `review:image:split`, `review:image:overlay`, `review:image:diff`, `review:image:amount:50`, `review:image:before`, `review:image:after`, `review:image:release`, `review:image:zoom:200`, `review:image:pan:30:50`, `review:image:source` (SVG) | `@imagediff`, `<png>.diff.png` |
 | Git | `peek:L`, `peek:next`, `peek:previous`, `peek:rollback`, `peek:copy`, `nextChange`, `previousChange` | `@changes` (`12m 13a 20^`), `@peek`; popup — only via screenshot of the real window |
 | About | `about`, `MODEST_ABOUT=<png>` | screenshot of panel |
 | Popups | `outline:N`, `choice:N`, `tablerow:ask:R` | `@outline`, `@choice`; question is visible only in the real window |

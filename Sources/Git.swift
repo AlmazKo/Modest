@@ -1,6 +1,7 @@
 import Foundation
+import Synchronization
 
-/// Git through its command-line tool, always on `queue` and never on the main thread: what a file is in
+/// Git through its command-line tool, off the main thread: what a file is in
 /// HEAD, which files of the work tree changed, the branch. Without git installed everything is nil.
 enum Git {
     static let queue = DispatchQueue(label: "modest.git", qos: .utility)
@@ -45,6 +46,18 @@ enum Git {
                 || untrackedFolders.contains { $0 == path || $0.hasPrefix(below) || path.hasPrefix($0 + "/") }
         }
 
+        /// Stop when an ancestor already has the same mark, or contains a modification.
+        mutating func markFolders(above path: String, as kind: Character, root: String) {
+            var folder = (path as NSString).deletingLastPathComponent
+            while folder.count >= root.count {
+                let was = changedFolders[folder]
+                if was == "M" || was == kind { break }
+                changedFolders[folder] = kind
+                if folder == root || folder == "/" { break }
+                folder = (folder as NSString).deletingLastPathComponent
+            }
+        }
+
         func hasChanges(folder path: String) -> Bool { folderMark(of: path) != nil }
 
         /// What changed below a folder, as its name is coloured (IDEA's directories with changed descendants): A when
@@ -65,7 +78,33 @@ enum Git {
         return nil
     }
 
-    private static func run(_ args: [String], in root: URL) -> Data? {
+    /// One history query can run several commands. Cancellation also covers the interval
+    /// between checking the request and launching its next process.
+    final class Request: Sendable {
+        private let state = Mutex<(cancelled: Bool, process: Process?)>((false, nil))
+
+        func start(_ process: Process) throws {
+            if state.withLock({ $0.cancelled }) { throw CancellationError() }
+            try process.run()
+            let cancelled = state.withLock {
+                $0.process = process
+                return $0.cancelled
+            }
+            if cancelled && process.isRunning { process.terminate() }
+        }
+
+        func cancel() {
+            let process = state.withLock {
+                $0.cancelled = true
+                return $0.process
+            }
+            if let process, process.isRunning { process.terminate() }
+        }
+
+        func finish() { state.withLock { $0.process = nil } }
+    }
+
+    static func run(_ args: [String], in root: URL, limit: Int? = nil, allowDifferences: Bool = false, request: Request? = nil) -> Data? {
         guard let tool else { return nil }
         Trace.mark("git " + args.prefix(2).joined(separator: " "))
         let process = Process(), out = Pipe()
@@ -74,10 +113,27 @@ enum Git {
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        do {
+            if let request { try request.start(process) }
+            else { try process.run() }
+        } catch { return nil }
+        defer { request?.finish() }
+        let stream = out.fileHandleForReading
+        var data = Data()
+        if let limit {
+            do {
+                while let chunk = try stream.read(upToCount: 65536), !chunk.isEmpty {
+                    data.append(chunk)
+                    if data.count > limit { stream.closeFile(); process.waitUntilExit(); return data }
+                }
+            } catch {
+                stream.closeFile()
+                process.waitUntilExit()
+                return nil
+            }
+        } else { data = stream.readDataToEndOfFile() }
         process.waitUntilExit()
-        return process.terminationStatus == 0 ? data : nil
+        return process.terminationStatus == 0 || (allowDifferences && process.terminationStatus == 1) ? data : nil
     }
 
     private static func relative(_ file: URL, to root: URL) -> String? {
@@ -119,15 +175,8 @@ enum Git {
                 status.files[path] = code == "??" ? "?" : unmerged ? "U" : code.contains("A") ? "A" : code.contains("R") ? "R"
                     : code.contains("D") ? "D" : "M"
             }
-            // Up to the root, until a folder already says as much (an M above an M, an A or M above an A).
             let kind: Character = name.hasSuffix("/") || code == "??" || (code.contains("A") && !unmerged && !code.contains("D")) ? "A" : "M"
-            var folder = (path as NSString).deletingLastPathComponent
-            while folder.count >= root.path.count {
-                let was = status.changedFolders[folder]
-                if was == "M" || was == kind { break }
-                status.changedFolders[folder] = kind
-                folder = (folder as NSString).deletingLastPathComponent
-            }
+            status.markFolders(above: path, as: kind, root: root.path)
         }
         return status
     }

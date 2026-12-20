@@ -4,7 +4,9 @@ private extension NSToolbarItem.Identifier {
     static let outline = NSToolbarItem.Identifier("outline")
     static let render = NSToolbarItem.Identifier("render")
     static let run = NSToolbarItem.Identifier("run")
+    static let tableFormat = NSToolbarItem.Identifier("tableformat")
     static let addRow = NSToolbarItem.Identifier("addrow")
+    static let model = NSToolbarItem.Identifier("model")
     static let picture = NSToolbarItem.Identifier("picture")
     static let treeOptions = NSToolbarItem.Identifier("treeOptions")
     static let scopes = NSToolbarItem.Identifier("scopes")
@@ -21,13 +23,14 @@ final class DiscItem: NSToolbarItem {
     private let button = NSButton()
     /// Set: a press opens it under the button, as a pull-down would.
     var menu: NSMenu?
-    /// A menu made as the button is pressed; while set, the button is a pull-down — a capsule, an arrow beside its symbol.
+    /// A menu made as the button is pressed. A pull-down normally adds an arrow beside its symbol.
     var onMenu: (() -> NSMenu?)? { didSet { reshape() } }
+    var showsMenuArrow = true { didSet { reshape() } }
     private var width: NSLayoutConstraint!
     private static let side: CGFloat = 26, gap: CGFloat = 2, arrow: CGFloat = 13
 
     private func reshape() {
-        let pullsDown = onMenu != nil
+        let pullsDown = onMenu != nil && showsMenuArrow
         button.borderShape = pullsDown ? .capsule : .circle
         let w = DiscItem.side + (pullsDown ? DiscItem.arrow : 0)
         button.frame.size.width = w
@@ -97,6 +100,21 @@ final class DiscItem: NSToolbarItem {
     }
 }
 
+/// The same Find strip searches the active document surface. Only source text can be replaced.
+@MainActor protocol FindTarget: NSView {
+    var matchCount: Int { get }
+    var currentMatch: Int? { get }
+    var searchIsValid: Bool { get }
+    var searching: Bool { get }
+    func setSearch(_ query: SearchQuery?)
+    func findNext(backwards: Bool)
+}
+
+extension EditorView: FindTarget {
+    var matchCount: Int { matches.count }
+    func setSearch(_ query: SearchQuery?) { setSearch(query, scope: nil) }
+}
+
 /// The window toolbar, and the find strip that drops down under it on ⌘F or the magnifier: the search field,
 /// IDEA's case / words / regex / in-selection, a "3/17" counter, previous and next, and — after ⌘R — replace.
 /// The toolbar itself keeps only buttons: its width belongs to the file tabs.
@@ -112,6 +130,45 @@ final class DiscItem: NSToolbarItem {
             editor.onMatchesChange = { [weak self] in self?.updateCounter() }
         }
     }
+    private var page: PageCanvas?
+    private var target: any FindTarget {
+        if let page { return page }
+        return editor
+    }
+
+    func showPage(_ canvas: PageCanvas?) {
+        guard canvas !== page else { return }
+        if isActive { target.setSearch(nil) }
+        page?.onMatchesChange = nil
+        page = canvas
+        canvas?.onMatchesChange = { [weak self] in self?.updateCounter() }
+        if isActive {
+            setActive(true, replace: false)
+            push(force: true)
+            field.window?.makeFirstResponder(field)
+        }
+    }
+
+    /// The tab strip, sidebar and Find stay in place while the document controls give way to a diff.
+    private weak var documentPicture: PictureCanvas?
+    private weak var reviewPicture: PictureCanvas?
+
+    func showReviewPicture(_ canvas: PictureCanvas?) {
+        reviewPicture = canvas
+        if showingDiff { bindPicture(canvas) }
+    }
+
+    var showingDiff = false {
+        didSet {
+            guard showingDiff != oldValue else { return }
+            if showingDiff {
+                for item in [errorsItem, runItem, tableFormatItem, addRowItem, renderItem, outlineItem] { item.isHidden = true }
+            }
+            bindPicture(showingDiff ? reviewPicture : documentPicture)
+            if let item = toolbar.items.first(where: { $0.itemIdentifier == .model }) { item.isHidden = showingDiff }
+        }
+    }
+
     /// The open files, in the middle of the toolbar.
     let tabs = TabStrip()
     private let tabsItem = NSToolbarItem(itemIdentifier: .tabs)
@@ -130,9 +187,10 @@ final class DiscItem: NSToolbarItem {
     /// Shown over a script: runs it in the terminal.
     let runItem = DiscItem(itemIdentifier: .run)
     /// Shown while a CSV file is a table: a new row under the cursor's.
+    let tableFormatItem = DiscItem(itemIdentifier: .tableFormat)
     let addRowItem = DiscItem(itemIdentifier: .addRow)
     /// Shown while a picture is: the whole of it or its real size, the chessboard under it, its pixels' grid — one island
-    /// of three, the last two staying pressed while they are on. (Zooming by steps is the View menu's and the keys'.)
+    /// with the middle two staying pressed while they are on. (Zooming by steps is the View menu's and the keys'.)
     private let pictureSwitches: NSSegmentedControl = {
         let symbols = ["1.magnifyingglass", "checkerboard.rectangle", "grid", "info.circle"]
         let labels = [String(localized: .pictureActualSize), String(localized: .pictureChessboard), String(localized: .pictureGrid), String(localized: .pictureInfo)]
@@ -155,10 +213,14 @@ final class DiscItem: NSToolbarItem {
     }()
     private weak var picture: PictureCanvas?
 
-    /// Which of the three stood pressed when the picture's state was last put on them: a press is the one that differs.
+    /// Which switches stood pressed when the picture's state was last put on them: a press is the one that differs.
     /// (Not read against the picture itself — a switch set before the bar has built the item does not always take.)
     private var picturePressed = [false, false, false, false]
     private var pictureInfo: Popup.Drop?
+    private var infoRequest: UUID?
+    private var infoSections = [PictureInfo.Section]()
+    var pictureToolsVisible: Bool { !pictureItem.isHidden }
+    var infoSummary: String { PictureInfo.summary(infoSections) }
 
     @objc private func pictureAction(_ sender: NSSegmentedControl) {
         guard let picture, let index = (0..<4).first(where: { sender.isSelected(forSegment: $0) != picturePressed[$0] }) else { return }
@@ -168,22 +230,42 @@ final class DiscItem: NSToolbarItem {
         case 2: picture.grid.toggle()
         default: showInfo(of: picture)
         }
-        showPicture(picture)
+        bindPicture(picture)
     }
 
     /// The file's facts and metadata, dropped from the island; a second press takes them away.
     private func showInfo(of picture: PictureCanvas) {
         if let shown = pictureInfo, shown.isShown { shown.close(); return }
-        let drop = Popup.Drop(content: PictureInfoController(sections: PictureInfo.read(picture.url)))
-        drop.onClose = { [weak self, weak drop] in if self?.pictureInfo === drop { self?.pictureInfo = nil } }
+        guard let pair = picture.comparison else { presentInfo(PictureInfo.read(picture.url)); return }
+        if infoRequest != nil { infoRequest = nil; return }
+        let request = UUID()
+        infoRequest = request
+        Git.queue.async { [weak self] in
+            let sections = pair.info()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, infoRequest == request else { return }
+                infoRequest = nil
+                if !sections.isEmpty { presentInfo(sections) }
+            }
+        }
+    }
+
+    private func presentInfo(_ sections: [PictureInfo.Section]) {
+        infoSections = sections
+        let drop = Popup.Drop(content: PictureInfoController(sections: sections))
+        drop.onClose = { [weak self, weak drop] in
+            guard let self, pictureInfo === drop else { return }
+            pictureInfo = nil
+            infoSections = []
+        }
         pictureInfo = drop
         drop.show(under: pictureSwitches.bounds, of: pictureSwitches, trailing: true)
     }
     var pictureInfoShown: Bool { pictureInfo?.isShown == true }
 
-    /// Debug: what a press on one of the three does — "picturefit", "picturechess", "picturegrid", "pictureinfo".
+    /// Debug: what a press on a picture button does — "picturefit", "picturechess", "picturegrid", "pictureinfo".
     func pressPicture(_ name: String) {
-        guard let index = ["picturefit", "picturechess", "picturegrid", "pictureinfo"].firstIndex(of: name) else { return }
+        guard pictureToolsVisible, let index = ["picturefit", "picturechess", "picturegrid", "pictureinfo"].firstIndex(of: name) else { return }
         pictureSwitches.setSelected(!pictureSwitches.isSelected(forSegment: index), forSegment: index)
         pictureAction(pictureSwitches)
     }
@@ -298,6 +380,10 @@ final class DiscItem: NSToolbarItem {
         addRowItem.toolTip = String(localized: .toolbarAddRowHelp)
         addRowItem.action = #selector(AppDelegate.addTableRow(_:))
         addRowItem.isHidden = true
+        tableFormatItem.label = String(localized: .sheetFormat)
+        tableFormatItem.toolTip = tableFormatItem.label
+        tableFormatItem.image = FindToolbar.symbol("slider.horizontal.3", tableFormatItem.label)
+        tableFormatItem.isHidden = true
         renderItem.label = String(localized: .commandToggleRenderMarkdown)
         renderItem.action = #selector(AppDelegate.toggleRenderMarkdown(_:))
         renderItem.isHidden = true
@@ -310,12 +396,24 @@ final class DiscItem: NSToolbarItem {
     // MARK: NSToolbarDelegate
 
     /// The buttons are `DiscItem`s, an island each: no spaces between them, the bar's own would set them a button's width apart.
-    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .picture, .render, .outline, .search] }
+    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .tableFormat, .picture, .render, .outline, .search] }
 
     /// The picture's buttons, there while a picture is shown, and what they say of it: the two switches pressed while on,
     /// the first showing what a press of it gives — the real size, or the whole picture.
     func showPicture(_ picture: PictureCanvas?) {
+        documentPicture = picture
+        if !showingDiff { bindPicture(picture) }
+    }
+
+    private func bindPicture(_ picture: PictureCanvas?) {
+        if self.picture !== picture || picture == nil {
+            infoRequest = nil
+            pictureInfo?.close()
+        }
         self.picture = picture
+        let reviewingImage = showingDiff && picture != nil
+        if reviewingImage, isActive { close() }
+        searchItem.isHidden = reviewingImage
         pictureItem.isHidden = picture == nil
         guard let picture else { return }
         _ = pictureItem
@@ -330,12 +428,54 @@ final class DiscItem: NSToolbarItem {
         }
     }
 
+    private weak var model: ModelCanvas?
+    private lazy var modelControls: DiscItem = {
+        let item = DiscItem(itemIdentifier: .model)
+        item.label = String(localized: .modelViews)
+        item.toolTip = item.label
+        item.showsMenuArrow = false
+        item.onMenu = { [weak self] in self?.model?.displayMenu() }
+        item.image = FindToolbar.symbol("square.split.2x2", item.label)
+        return item
+    }()
+
+    func showModel(_ canvas: ModelCanvas?) {
+        guard let canvas, canvas.ready else {
+            model = nil
+            if let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == .model }) { toolbar.removeItem(at: i) }
+            return
+        }
+        if model === canvas { return }
+        model = canvas
+        if !toolbar.items.contains(where: { $0.itemIdentifier == .model }),
+           let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == .render }) {
+            toolbar.insertItem(withItemIdentifier: .model, at: i)
+            modelControls.isHidden = showingDiff
+        }
+    }
+
+    func pressModel(_ key: String) {
+        guard toolbar.items.contains(where: { $0.itemIdentifier == .model }) else { return }
+        guard let menu = modelControls.onMenu?() else { return }
+        let choices = key == "dark" ? menu : menu.items.first?.submenu
+        if let choices, let i = choices.items.firstIndex(where: { $0.representedObject as? String == key }) {
+            choices.performActionForItem(at: i)
+        }
+    }
+
+    var rendersModel = false { didSet { if rendersModel != oldValue { showRendering() } } }
+
     /// Markup's angle brackets, struck out while Markdown is shown without its markup, whole while it is shown as written.
     /// The file on screen is CSV or TSV: the button is a table's, filled while the table is shown.
     var rendersTable = false { didSet { if rendersTable != oldValue { showRendering() } } }
 
     func showRendering() {
         let on = Settings.renderMarkdown
+        if rendersModel {
+            renderItem.image = FindToolbar.symbol(on ? "chevron.left.forwardslash.chevron.right" : "cube", on ? String(localized: .modelSource) : String(localized: .modelPreview))
+            renderItem.toolTip = on ? String(localized: .modelSource) : String(localized: .modelPreview)
+            return
+        }
         if rendersTable {
             renderItem.image = FindToolbar.symbol(on ? "tablecells.fill" : "tablecells", String(localized: .commandToggleRenderMarkdown), size: 11)
             renderItem.toolTip = on ? String(localized: .toolbarTableOnHelp) : String(localized: .toolbarTableOffHelp)
@@ -386,7 +526,7 @@ final class DiscItem: NSToolbarItem {
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { order }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        FindToolbar.sidebarItems + [.tabs, .flexibleSpace, .errors, .space, .run, .addRow, .picture, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
+        FindToolbar.sidebarItems + [.model, .tabs, .flexibleSpace, .errors, .space, .run, .addRow, .tableFormat, .picture, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -394,7 +534,9 @@ final class DiscItem: NSToolbarItem {
         case .outline: return outlineItem
         case .render: return renderItem
         case .run: return runItem
+        case .tableFormat: return tableFormatItem
         case .addRow: return addRowItem
+        case .model: return modelControls
         case .picture: return pictureItem
         case .sidebar:
             let item = NSToolbarItem(itemIdentifier: .sidebar)
@@ -501,9 +643,12 @@ final class DiscItem: NSToolbarItem {
 
     /// ⌘F / ⌘R. A one-line selection becomes the query. (Searching within a selection of several lines is put away for now.)
     func show(replace: Bool) {
+        guard !showingDiff || picture == nil else { return }
+        let replace = replace && page == nil
         setActive(true, replace: replace || replaceVisible)
-        let (s, e) = editor.selectionRange
-        if s.line == e.line, let text = editor.selectedText, !text.isEmpty { field.stringValue = text }
+        if let text = page?.selectedText ?? editor.selectedText, !text.isEmpty, !text.contains(where: { $0.isNewline }) {
+            field.stringValue = text
+        }
         if replace && !field.stringValue.isEmpty {
             field.window?.makeFirstResponder(replaceField)
         } else {
@@ -516,12 +661,12 @@ final class DiscItem: NSToolbarItem {
     func close() {
         let window = editor.window
         dismiss()
-        window?.makeFirstResponder(editor)
+        window?.makeFirstResponder(target)
     }
 
     /// Ends the search and hides its controls without moving the focus.
     private func dismiss() {
-        editor.setSearch(nil, scope: nil)
+        target.setSearch(nil)
         pushed = nil
         field.stringValue = ""
         setActive(false, replace: false)
@@ -554,31 +699,31 @@ final class DiscItem: NSToolbarItem {
         let q = SearchOption.query(field.stringValue, from: options)
         guard force || q != pushed else { return }
         pushed = q
-        editor.setSearch(q, scope: nil)
-        if editor.currentMatch == nil { editor.findNext(backwards: false) }
+        target.setSearch(q)
+        if target.currentMatch == nil { target.findNext(backwards: false) }
         updateCounter()
     }
 
     private func updateCounter() {
-        let n = editor.matches.count
+        let n = target.matchCount
         let empty = field.stringValue.isEmpty
         if empty {
             counter.stringValue = ""
-        } else if !editor.searchIsValid {
+        } else if !target.searchIsValid {
             counter.stringValue = String(localized: .toolbarBadPattern)
-        } else if editor.searching {
+        } else if target.searching {
             counter.stringValue = String(localized: .searchSearching)
         } else if n == 0 {
             counter.stringValue = String(localized: .searchResultsEmpty)
         } else {
             let total = n >= Searcher.limit ? "\(n)+" : "\(n)"
-            counter.stringValue = editor.currentMatch.map { String(localized: .searchIndex($0 + 1, total)) } ?? String(localized: .searchResults(total))
+            counter.stringValue = target.currentMatch.map { String(localized: .searchIndex($0 + 1, total)) } ?? String(localized: .searchResults(total))
         }
-        let failed = !empty && !editor.searching && n == 0
+        let failed = !empty && !target.searching && n == 0
         counter.textColor = failed ? .notFound : .secondaryLabelColor
         field.textColor = failed ? .notFound : .labelColor
         nav.isEnabled = n > 0
-        replaceActions.isEnabled = n > 0
+        replaceActions.isEnabled = page == nil && n > 0
     }
 
     @objc private func optionChanged() { push(force: true) }
@@ -591,10 +736,18 @@ final class DiscItem: NSToolbarItem {
         if NSApp.currentEvent?.type == .keyDown { NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? previous() : next() }
     }
 
-    func next() { push(); editor.findNext(backwards: false) }
-    func previous() { push(); editor.findNext(backwards: true) }
-    private func replaceOne() { push(); editor.replaceCurrent(with: replaceField.stringValue) }
-    private func replaceAll() { push(); editor.replaceAll(with: replaceField.stringValue) }
+    func next() { push(); target.findNext(backwards: false) }
+    func previous() { push(); target.findNext(backwards: true) }
+    private func replaceOne() {
+        guard page == nil else { return }
+        push()
+        editor.replaceCurrent(with: replaceField.stringValue)
+    }
+    private func replaceAll() {
+        guard page == nil else { return }
+        push()
+        editor.replaceAll(with: replaceField.stringValue)
+    }
 
     func controlTextDidChange(_ note: Notification) {
         guard note.object as AnyObject === field else { return }

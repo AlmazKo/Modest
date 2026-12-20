@@ -156,6 +156,8 @@ How it works: one check, in `EditorView.edit`; `readOnly` is `inexact || fileRea
 
 ## Find and Replace in File
 
+On a [rendered Markdown page](views.md#page-find), Find searches the displayed text. Switch to source to search the markup or replace text.
+
 - **Find (⌘F)** or the magnifying glass in the toolbar opens a bar below the toolbar (36 pt): search field, options, counter, ▲/▼. **Replace (⌘R)** adds a replace field and Replace / Replace All buttons. The magnifying glass opens and closes the bar, ⌘F only opens it.
 - Upon opening, a single-line selection becomes the query. Multi-line selection changes nothing: search only in selection (`Sel`) is removed from the bar — mechanics deferred; search area in the editor itself (`searchScope`) remains, no one sets it. ⌘R with a non-empty query places focus in the replace field.
 - While the bar is open, the round magnifying glass button in the toolbar is filled with the accent color (`DiscItem.isOn` → `bezelColor`), as if pressed; in a non-frontmost window the system shows it gray, like all accent elements.

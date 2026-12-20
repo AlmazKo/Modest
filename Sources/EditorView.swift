@@ -139,12 +139,32 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     private var wrapDirty = true
     private let tables = TableLayout()   // Markdown tables are drawn with their columns lined up
     /// What separates the cells when the file is CSV or TSV (set by who knows the file's name): "rendered", it is a table (`Sheet`).
-    var separator: UInt16?
+    var sheetPlace: Sheet.Place?
+    var preparedSheet: Delimited.Records?
+    var sheetSeparator: UInt16?
+    var sheetQuote: UInt16? = 34
+    private var sheetExtension: String?
+    private(set) var sheetFormat: Delimited?
+    private var sheetColors: Delimited.Colors?
+
+    /// Detect once per file or format choice. Typing a delimiter must not silently switch dialects.
+    func detectTableFormat(for url: URL?, force: Bool = false) {
+        let ext = url?.pathExtension.lowercased()
+        guard force || sheetExtension != ext else { return }
+        sheetExtension = ext
+        let detected = Delimited.separator(for: url, lines: buffer.lines, quote: sheetQuote)
+        let format = detected.map { Delimited(sheetSeparator ?? $0, quote: sheetQuote) }
+        guard sheetFormat != format else { return }
+        sheetFormat = format
+        sheetColors = format.map(Delimited.Colors.init)
+        miniRuns.removeAll()
+    }
+
     var sheetHasHeader = true   // the table's "first row is header", kept here: the table is made anew with every tab shown
     /// The file has a rendered look besides the written one: Markdown without its markup, CSV as a table.
     /// The file is a picture written as text (SVG): shown as the picture while rendering is on.
-    var rendersPicture = false
-    var hasRendering: Bool { highlighter.language == .markdown || separator != nil || rendersPicture }
+    var rendersPicture = false, rendersModel = false
+    var hasRendering: Bool { highlighter.language == .markdown || sheetFormat != nil || rendersPicture || rendersModel }
 
     /// A change made from outside the text — a cell of the table: one step of undo, as if typed.
     /// Several changes made from outside as one: a single Undo takes them all back (a table's paste is a cell at a time).
@@ -215,6 +235,75 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     }
     private var inset: Int { Int((topInset * scale).rounded()) }
 
+    private(set) var patch: CommitDiff?
+    private var pane: CommitDiff.Pane?
+    private var paneBreaks: IndexSet?
+    private weak var patchOriginal: EditorView?
+    private weak var peer: EditorView?
+
+    func showPane(_ side: CommitDiff.Pane, breaks: IndexSet, original: EditorView, peer: EditorView) {
+        readOnly = true
+        patch = original.patch
+        patchOriginal = original
+        pane = side
+        paneBreaks = breaks
+        let text = TextBuffer()
+        text.lines = side.lines
+        text.clearMarks()
+        load(text, language: .plain)
+        self.peer = peer
+    }
+
+    private func patchRow(_ line: Int) -> CommitDiff.Row? {
+        guard let patch else { return nil }
+        guard let pane else { return patch.rows.indices.contains(line) ? patch.rows[line] : nil }
+        let index = Int(pane.indices[line])
+        var row = index < 0 ? CommitDiff.Row(old: 0, new: 0, kind: 0) : patch.rows[index]
+        row.breakBefore = paneBreaks?.contains(line) == true
+        return row
+    }
+
+    func setPatchSelection(_ start: Pos, _ end: Pos, reveal: Bool = false) {
+        anchor = buffer.clamp(start)
+        head = buffer.clamp(end)
+        others = []
+        if reveal { scrollToCursor() }
+        redraw()
+    }
+
+    func clearPaneSelection() { setPatchSelection(head, head) }
+
+    func setPaneMatches(_ found: [Match]) {
+        matches = found
+        redraw()
+    }
+
+    private func syncPane(_ peer: EditorView, tracking: Bool) {
+        guard scrollY != peer.scrollY || scrollX != peer.scrollX else { return }
+        peer.scrollY = scrollY
+        peer.scrollX = scrollX
+        if tracking { peer.drawWithScreen() } else { peer.redraw() }
+    }
+
+    private var oldColors: CommitDiff.Colors?, newColors: CommitDiff.Colors?
+
+    private func preparePatchColors() {
+        guard patchOriginal == nil else { return }
+        let redraw: () -> Void = { [weak self] in self?.redraw(); self?.onHighlight?() }
+        oldColors = patch?.before.map { CommitDiff.Colors($0, redraw: redraw) }
+        newColors = patch?.after.map { CommitDiff.Colors($0, redraw: redraw) }
+    }
+
+    func showPatch(_ patch: CommitDiff) {
+        self.patch = patch
+        preparePatchColors()
+        let text = TextBuffer()
+        text.lines = patch.lines
+        text.clearMarks()
+        load(text, language: .plain)
+        redraw()
+    }
+
     /// Set on an editor that only shows some lines of a text inside another view — what a change mark opens.
     /// No gutter, no caret, no bars, nothing to press: the lines, drawn as every editor draws them.
     private var excerpt: Range<Int>?
@@ -271,6 +360,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         revealCaret()
         noteErrorStatus()
         noteCaret()
+        if let peer { syncPane(peer, tracking: false) }
         if frameLink?.isPaused == false { drawWithScreen(); return }   // gliding: the screen's next refresh draws it
         guard !redrawScheduled else { return }
         redrawScheduled = true
@@ -376,6 +466,9 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         isLoading = partial
         buffer.columnMap = nil
         buffer = b
+        sheetExtension = nil; sheetSeparator = nil; sheetQuote = 34
+        sheetFormat = nil; sheetColors = nil
+        sheetHasHeader = true; sheetPlace = nil; preparedSheet = nil
         spanUnits = nil
         linkTicket?.cancelled = true; linkTicket = nil; linkAsked = nil; link = nil
         tables.invalidate()
@@ -534,7 +627,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         showNumbers = Settings.lineNumbers && excerpt == nil
         whitespace = Settings.showInvisibles && excerpt == nil ? Settings.whitespace : nil
         showLineEndings = whitespace != nil && Settings.showLineEndings
-        showMinimap = Settings.minimap && excerpt == nil
+        showMinimap = Settings.minimap && excerpt == nil && patch == nil
         if excerpt != nil { renderMarkdown = false; showErrors = false } else
         if renderMarkdown != Settings.renderMarkdown { renderMarkdown = Settings.renderMarkdown; tables.invalidate(); forgetRendered(); wrapDirty = true }
         if excerpt == nil, showErrors != Settings.syntaxErrors { showErrors = Settings.syntaxErrors; findErrors(after: 0) }
@@ -546,7 +639,8 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         // An excerpt stands on a wash of the change colour, as the lines it shows are those of a change.
         let c = excerpt == nil ? theme.background : (theme.background.blended(withFraction: 0.10, of: NSColor(packed: theme.modified).usingColorSpace(.sRGB)!) ?? theme.background)
         clearColor = MTLClearColor(red: c.redComponent, green: c.greenComponent, blue: c.blueComponent, alpha: 1)
-        if excerpt == nil { window?.backgroundColor = c }
+        // The search preview shares a panel with a transparent margin around its shadow.
+        if excerpt == nil, let window, !(window is NSPanel) { window.backgroundColor = c }
         resizeDrawable()
     }
 
@@ -564,6 +658,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         errorRequest += 1; diffRequest += 1
         linkTicket?.cancelled = true
         highlighter.suspend()
+        oldColors = nil; newColors = nil
         baseline = nil; baselineMarks = nil; syntaxErrors = []
         miniRuns = [:]; foldEnds = [:]; wrapStore = nil; wrapDirty = true
         tables.invalidate(); forgetRendered()
@@ -601,6 +696,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         }
         if suspended {
             suspended = false
+            if patch != nil { preparePatchColors() }
             highlighter.setLanguage(highlighter.language, lines: buffer.lines, partial: isLoading)
             findErrors(after: 0)
             Trace.mark("tab resumed")
@@ -666,7 +762,10 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     // hairline with half a cell of air before the text.
     private var gutterDigits: Int { showNumbers ? max(3, String(buffer.lines.count).count) : 0 }
     private var gutterPad: Int { showNumbers ? Int(4 * scale) : 0 }   // a little air before the numbers, on top of their half cell
-    private var gutterW: Int { excerpt != nil ? Int(8 * scale) : gutterPad + (gutterDigits + 5) * atlas.cellW }   // a cell of air between the chevron and the mark
+    private var gutterW: Int {
+        if let patch { return gutterPad + (patch.digits + 2) * (pane == nil ? 2 : 1) * atlas.cellW }
+        return excerpt != nil ? Int(8 * scale) : gutterPad + (gutterDigits + 5) * atlas.cellW
+    }
     private var foldX: Int { gutterPad + (gutterDigits + 2) * atlas.cellW }     // the chevrons' middle
     private var gutterRule: Int { gutterW - atlas.cellW / 2 }
     private var selection: (Pos, Pos) { anchor < head ? (anchor, head) : (head, anchor) }
@@ -674,12 +773,13 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     // Screen rows. With soft wrap off a row is a line; with it on, WrapLayout says which rows a line takes.
 
     private var wrapColumns: Int {
-        softWrap ? max(Limits.minimumWrapColumns, (textW - gutterW) / atlas.cellW - 1) : Limits.unwrappedColumns
+        let width = peer.map { min(textW, $0.textW) } ?? textW
+        return softWrap ? max(Limits.minimumWrapColumns, (width - gutterW) / atlas.cellW - 1) : Limits.unwrappedColumns
     }
 
     private var wrap: WrapLayout? {
         guard softWrap || !folds.isEmpty else { return nil }
-        if wrapDirty || wrapStore == nil {
+        if wrapDirty || wrapStore == nil || (peer != nil && wrapStore?.cols != wrapColumns) {
             let cols = wrapColumns
             var hidden: [Bool]?
             if !folds.isEmpty {
@@ -687,7 +787,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
                 for f in folds where f.head + 1 <= min(f.last, h.count - 1) { for i in (f.head + 1)...min(f.last, h.count - 1) { h[i] = true } }
                 hidden = h
             }
-            wrapStore = WrapLayout(lines: buffer.lines, cols: cols, hidden: hidden) { self.columnMap($0) }
+            wrapStore = WrapLayout(lines: buffer.lines, cols: cols, hidden: hidden, alongside: peer?.buffer.lines) { self.columnMap($0) }
             wrapDirty = false
         }
         return wrapStore
@@ -712,6 +812,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     private func pos(row: Int, x: Int) -> Pos {
         let (line, sub) = lineAt(row: row)
         guard let starts = wrap?.starts(line) else { return Pos(line, buffer.col(line: line, visual: x)) }
+        guard sub < starts.count else { return Pos(line, buffer.lines.length(line)) }
         var v = Int(starts[sub]) + x
         if sub + 1 < starts.count { v = min(v, Int(starts[sub + 1]) - 1) }   // stay on this row
         return Pos(line, buffer.col(line: line, visual: v))
@@ -720,7 +821,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     private func clampScroll() {
         let ch = atlas.cellH, cw = atlas.cellW
         scrollY = min(max(scrollY, -inset), max(-inset, totalRows * ch + 4 * ch - viewH))
-        scrollX = softWrap ? 0 : min(max(scrollX, 0), max(0, (maxCols + 4) * cw + gutterW - textW))
+        scrollX = softWrap ? 0 : min(max(scrollX, 0), max(0, (max(maxCols, peer?.maxCols ?? 0) + 4) * cw + gutterW - textW))
     }
 
     private func scrollToCursor() {
@@ -891,7 +992,22 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
                     if lo < hi { rect(x0 + (lo - from) * cw, y + k * ch, (hi - lo) * cw, ch, color) }
                 }
             }
-            if line == head.line && s == e && excerpt == nil { rect(0, y, W, rows * ch, theme.currentLine) }
+            let patchRow = patchRow(line)
+            if let patchRow {
+                let tint = patchRow.tint
+                if tint != 0 { rect(0, y, W, rows * ch, tint) }
+                if let pane {
+                    let end = wrap?.rows(line) ?? 1
+                    let gap = pane.indices[line] < 0 ? 0 : rows
+                    if gap < end { rect(0, y + gap * ch, W, (end - gap) * ch, theme.fg & 0x00FF_FFFF | 0x0C00_0000) }
+                    if let marks = pane.marks[line] {
+                        for r in marks {
+                            fill(buffer.visualCol(Pos(line, r.lowerBound)), buffer.visualCol(Pos(line, r.upperBound)),
+                                 tint & 0x00FF_FFFF | 0x3500_0000)
+                        }
+                    }
+                }
+            } else if line == head.line && s == e && excerpt == nil { rect(0, y, W, rows * ch, theme.currentLine) }
             if let flashed, flashed.line == line {   // bright at once, then easing out
                 let left = max(0, 1 - (CACurrentMediaTime() - flashed.since) / EditorView.flashTime)
                 rect(0, y, W, rows * ch, theme.link & 0x00FF_FFFF | UInt32(0x66 * left * left) << 24)
@@ -926,7 +1042,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
                 }
             }
             let text = softWrap ? lines[line] : highlighter.displayLine(line, lines, columns: (scrollX + W) / cw + 8)
-            let backed = highlighter.tokenize(line, lines, &kinds, shown: text)
+            let backed = tokenize(line, lines, &kinds, shown: text)
             let length = lines.length(line)
             if text.count < length { maxCols = max(maxCols, length) }
             let markFrom = whitespace == .trailing ? InvisibleMarks.trailingStart(text, length: length) : 0
@@ -1062,6 +1178,23 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         for line in first...last {
             if wrap?.rows(line) == 0 { continue }
             let y = rowTop(line) * ch - scrollY, h = (wrap?.rows(line) ?? 1) * ch
+            if let patch {
+                guard let row = patchRow(line) else { continue }
+                if scrollX > 0 && row.tint != 0 { rect(0, y, gutter, h, row.tint) }
+                if row.breakBefore {
+                    rect(0, y, W, max(1, Int(scale / 2)), theme.lineNumber & 0x00FF_FFFF | 0x8000_0000)
+                }
+                func number(_ value: Int, at column: Int) {
+                    var n = value, x = gutterPad + column * cw
+                    while n > 0 { glyph(x, y, UInt16(48 + n % 10), 0, theme.lineNumber); n /= 10; x -= cw }
+                }
+                if let pane { number(pane.old ? row.old : row.new, at: patch.digits) }
+                else {
+                    number(row.old, at: patch.digits)
+                    number(row.new, at: patch.digits * 2 + 2)
+                }
+                continue
+            }
             if scrollX > 0 && line == head.line && s == e { rect(0, y, gutter, h, theme.currentLine) }
             if showNumbers {
                 var num = line + 1, x = gutterPad + gutterDigits * cw - cw / 2
@@ -1144,6 +1277,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
             }
         }
 
+        if pane?.old == false { rect(0, 0, max(1, Int(scale / 2)), H, theme.lineNumber & 0x00FF_FFFF | 0x9900_0000) }
         if let thumb = scrollThumb() {
             inst.append(contentsOf: bar.fill(edge: W, thumb: (thumb.y, thumb.height), ink: theme.fg, scale: scale))
         }
@@ -1196,7 +1330,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     /// The thumb's top and height in pixels; nil when everything fits, or the minimap stands in for the bar.
     private func scrollThumb() -> (y: Int, height: Int)? {
         let content = totalRows * atlas.cellH + 4 * atlas.cellH, room = viewH - inset   // the track runs below the toolbar
-        guard content > room, room > 0, !showMinimap, excerpt == nil else { return nil }
+        guard content > room, room > 0, !showMinimap, excerpt == nil, pane?.old != true else { return nil }
         return ScrollBar.thumb(content: content, room: room, offset: scrollY + inset, origin: inset, scale: scale).map { ($0.at, $0.length) }
     }
 
@@ -1225,9 +1359,28 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         return ((top / lh)...min(buffer.lines.count - 1, (top + room) / lh), top - inset)
     }
 
+    @discardableResult
+    private func tokenize(_ line: Int, _ lines: TextLines, _ kinds: inout [UInt8], shown: [UInt16]? = nil) -> Bool {
+        if let row = patchRow(line), row.old > 0 || row.new > 0 {
+            let source = patchOriginal ?? self
+            let old = row.kind == 45 || (pane?.old == true && source.oldColors != nil)
+            let index = pane.map { Int($0.indices[line]) } ?? line
+            if let colors = old ? source.oldColors : source.newColors,
+               colors.color(index, number: old ? row.old : row.new, length: shown?.count ?? lines.length(line), into: &kinds) {
+                return false
+            }
+        }
+        guard let sheetColors else { return highlighter.tokenize(line, lines, &kinds, shown: shown) }
+        sheetColors.color(line, lines, shown ?? lines[line], &kinds) { [weak self] in
+            self?.miniRuns.removeAll()
+            self?.redraw()
+        }
+        return false
+    }
+
     private func miniScan(_ line: Int) -> [MiniRun] {
         let l = highlighter.displayLine(line, buffer.lines, columns: EditorView.miniCols + 8)
-        highlighter.tokenize(line, buffer.lines, &kinds, shown: l)
+        tokenize(line, buffer.lines, &kinds, shown: l)
         var runs = [MiniRun]()
         var v = 0
         for (i, c) in l.enumerated() {
@@ -1920,6 +2073,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
 
     /// The text start...oldEnd became start...newEnd: until the diff catches up, those lines count as changed.
     private func noteChange(_ start: Pos, _ oldEnd: Pos, _ newEnd: Pos) {
+        sheetColors?.invalidate(from: start.line)
         if let scope = searchScope {
             searchScope = SearchScope.adjust(scope, start: start, oldEnd: oldEnd, newEnd: newEnd)
         }
@@ -2092,6 +2246,15 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     /// carets give a line each, in the order they stand in the text.
     var copiedText: String {
         let (s, e) = selection
+        if let pane {
+            if s == e, others.isEmpty { return pane.indices[head.line] < 0 ? "" : String(decoding: buffer.lines[head.line] + [10], as: UTF16.self) }
+            if others.isEmpty { return String(decoding: pane.text(from: s, to: e), as: UTF16.self) }
+            let parts = carets.sorted { $0.start < $1.start }.compactMap { caret -> [UInt16]? in
+                if caret.start != caret.end { return pane.text(from: caret.start, to: caret.end) }
+                return pane.indices[caret.head.line] < 0 ? nil : buffer.lines[caret.head.line]
+            }
+            return String(decoding: Array(parts.joined(separator: [10])), as: UTF16.self)
+        }
         var text = s != e ? buffer.text(s, e) : buffer.lines[head.line] + [10]
         if !others.isEmpty {
             text = Array(carets.sorted { $0.start < $1.start }.map { $0.anchor != $0.head ? buffer.text($0.start, $0.end) : buffer.lines[$0.head.line] }.joined(separator: [10]))
@@ -2195,14 +2358,16 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
 
     /// Where a line's characters stand when they are not simply one after another: a table's row, or a line
     /// shown without its markup.
-    private func columnMap(_ line: Int) -> [Int32]? { tableMap(line) ?? renderedLine(line)?.map }
+    private func columnMap(_ line: Int) -> [Int32]? {
+        tableMap(line) ?? renderedLine(line)?.map
+    }
 
     /// A line's kinds, one for each of its units: what the editor colours it by. For the page a Markdown file is
     /// shown as — a code block there is coloured exactly as its lines are here.
     func kinds(ofLine line: Int) -> [UInt8] {
         guard line < buffer.lines.count else { return [] }
         var out = [UInt8]()
-        highlighter.tokenize(line, buffer.lines, &out)
+        tokenize(line, buffer.lines, &out)
         return Array(out.prefix(buffer.lines[line].count))
     }
 
@@ -2640,7 +2805,16 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         let (row, x) = rowOf(head)
         let goal = goalCol ?? x
         goalCol = goal
-        let target = row + delta
+        var target = row + delta
+        if let pane {
+            // Aligned gaps and continuation rows belonging only to the other pane have no caret.
+            let step = delta.signum()
+            while step != 0, target >= 0, target < totalRows {
+                let (line, sub) = lineAt(row: target)
+                if pane.indices[line] >= 0, sub < (wrap?.starts(line)?.count ?? 1) { break }
+                target += step
+            }
+        }
         if target < 0 { move(Pos(0, 0), select: select, keepGoal: true); return }
         if target >= totalRows { move(buffer.end, select: select, keepGoal: true); return }
         move(pos(row: target, x: goal), select: select, keepGoal: true)
@@ -3123,7 +3297,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         onJump?(head)
     }
 
-    private func jump(to p: Pos) {
+    func jump(to p: Pos) {
         let p = buffer.clamp(p)
         let y = rowOf(p).row * atlas.cellH
         if y < scrollY + inset || y + atlas.cellH > scrollY + viewH { scrollY = y - viewH / 3 }
@@ -3171,6 +3345,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     isolated deinit { frameLink?.invalidate() }   // a paused link never ticks to find its editor gone
 
     private func drawWithScreen() {
+        if let peer { syncPane(peer, tracking: true) }
         frameWanted = true
         idleRefreshes = 0
         if frameLink == nil {
@@ -3397,6 +3572,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
             return
         }
         if px < gutterW {
+            guard patch == nil else { return }
             if abs(px - foldX) <= atlas.cellW {
                 if foldEnd(p.line) != nil { fold(p.line) } else if swatch(p.line) != nil { pickColor(line: p.line) }
             } else if px >= gutterRule - 3 * atlas.cellW / 2, mark(p.line) != 0 {   // on the change mark: what was there

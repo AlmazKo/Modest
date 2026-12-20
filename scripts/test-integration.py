@@ -244,6 +244,19 @@ class ProjectTests(AppTestCase):
         text, _ = self.launch(welcome=True, steps="welcome:2")
         self.assertEqual(text, self.second.read_text())
 
+    def test_compact_tree_peeks_without_listing_file_only_children(self):
+        self.fixture("Work/single/only.swift", "")
+        self.fixture("Work/nested/sub/only.swift", "")
+        _, meta = self.launch(steps=f"open:{self.folder},wait:450,treedo:disclose:Work,wait:400",
+                              args=("-treeCompactFolders", "YES"), MODEST_TRACE="tree")
+        self.assertIn("@tree   single/", meta)
+        self.assertIn("@tree   nested/sub/", meta)
+        listed = {Path(line.split(" ms  tree list ", 1)[1]).resolve()
+                  for line in self.trace.decode(errors="replace").splitlines() if " ms  tree list " in line}
+        self.assertIn((self.folder / "Work").resolve(), listed)
+        self.assertNotIn((self.folder / "Work/single").resolve(), listed)
+        self.assertNotIn((self.folder / "Work/nested/sub").resolve(), listed)
+
     def test_tree_up_leaves_siblings_unread_even_after_refresh(self):
         active = self.fixture("Work/src/main.txt", "active")
         self.fixture("Work/Other/private/note.txt", "private")
@@ -768,6 +781,22 @@ class ViewTests(AppTestCase):
                 self.assertEqual(path.read_bytes(), expected.encode(encoding))
                 self.assertIn("@table 3 rows, 3 columns", meta)
 
+    def test_typing_into_a_selection_previews_cancels_and_commits_together(self):
+        source = "id,name,region,tag\n1,Alpha,West,w\n2,Beta,East,e\n3,Gamma,North,n\n"
+        path = self.fixture("fill.csv", source)
+        steps = "wait:300,cellgo:1:2,cellgo:2:3:+,press:a,wait:100,press:b,wait:150"
+        text, meta = self.launch(path, steps=steps + ",press:escape,wait:250", args=self.RENDER)
+        self.assertIn("at 2:3 from 1:2", self.line(meta, "table"))
+        self.assertEqual(text, source)
+        steps += ",press:return,wait:450"
+        text, _ = self.launch(path, steps=steps, args=self.RENDER)
+        self.assertEqual(text, "id,name,region,tag\n1,ab,ab,w\n2,ab,ab,e\n3,Gamma,North,n\n")
+        self.assertEqual(path.read_text(), text)
+        path.write_text(source)
+        text, _ = self.launch(path, steps=steps + ",undo,wait:450", args=self.RENDER)
+        self.assertEqual(text, source)
+        self.assertEqual(path.read_text(), source)
+
     def test_table_rows_and_undo_reach_the_file(self):
         path = self.folder / "trails.csv"
         path.write_bytes(b"id,name\n1,Eagle\n2,Lake\n3,Moss\n")
@@ -795,6 +824,68 @@ class ViewTests(AppTestCase):
         _, meta = self.launch(path, steps=steps, args=self.RENDER)
         self.assertIn("@table 2 rows, 2 columns", meta)
 
+    def test_format_menu_reinterprets_only_this_tab_without_rewriting_it(self):
+        path = self.fixture("pipes.tsv", "id|name\n1|'A|B'\n")
+        original = path.read_bytes()
+        steps = "wait:300,tableformat:pipe,tableformat:single"
+        other = self.fixture("other.tsv", "id\tname\n2\tC\n")
+        _, meta = self.launch(path, steps=steps + f",open:{other},wait:200", args=self.RENDER)
+        self.assertIn("2 columns [id · name] at 1:1 top 1 | 2: 2 · C", self.line(meta, "table"))
+        _, meta = self.launch(path, steps=steps + f",open:{other},wait:200,tab:1,wait:200", args=self.RENDER)
+        self.assertIn("2 columns [id · name] at 1:1 top 1 | 2: 1 · A|B", self.line(meta, "table"))
+        _, meta = self.launch(path, steps=steps + ",tableformat:none", args=self.RENDER)
+        self.assertIn("3 columns", self.line(meta, "table"))
+        _, meta = self.launch(path, steps=steps + ",tableformat:auto", args=self.RENDER)
+        self.assertIn("1 columns [id|name]", self.line(meta, "table"))
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_render_button_round_trip_follows_the_sorted_cell(self):
+        path = self.fixture("lines.csv", 'id,label,note\n2,"first\nblue","hello, world"\n1,ok,last\n')
+        # The launch argument would mask the toolbar toggle. Restore the integration app's own initial mode.
+        _, initial = self.launch(path, steps="wait:200")
+        off = self.line(initial, "table") == "@table off"
+        toggle = "toolbarpress:render,wait:100,"
+        steps = "wait:300," + (toggle if off else "") + "tablesort:1,cellgo:2:3," + toggle * 2
+        if off:
+            steps += "cellgo:1:2," + toggle
+        _, meta = self.launch(path, steps=steps)
+        self.assertTrue(meta.startswith(("4:3" if off else "3:8") + " selection \n"), meta[:100])
+        self.assertIn("@table off" if off else "by 0↑ at 2:3 ", self.line(meta, "table"))
+
+    def test_return_to_the_sorted_table_keeps_the_selection_and_scroll(self):
+        path = self.folder / "long.csv"
+        data = "id,name,tag\n" + "".join(f"{n},Lake,tag\n" for n in range(500, 0, -1))
+        path.write_text(data)
+        steps = "wait:300,tablesort:1,tablecol:hide:2,cellgo:104:1,cellgo:107:3:+,tablescroll:100"
+        steps += f",wait:150,open:{self.first},wait:200,tab:1,wait:300"
+        _, meta = self.launch(path, steps=steps, args=self.RENDER)
+        self.assertIn("by 0↑ hidden [2] at 107:3 from 104:1 top 100 | 501: 1", self.line(meta, "table"))
+        self.assertEqual(path.read_text(), data)
+
+    def test_multiline_csv_find_edit_save_and_reopen(self):
+        path = self.folder / "lines.csv"
+        header = '"id,group,number";name;tag\r\n'
+        path.write_bytes((header + '2;"🌱 first\r\nsecond";oak\r\n1;last;end\r\n').encode())
+        _, meta = self.launch(path, steps="wait:300,tablesort:1,findNext,wait:200",
+                              args=self.RENDER, MODEST_FIND="second")
+        self.assertIn("2 rows, 3 columns", self.line(meta, "table"))
+        self.assertIn("at 2:2 ", self.line(meta, "table"))
+        steps = "wait:300,tablesort:1,cell:2:3:elm,cell:2:2:changed,wait:600"
+        self.launch(path, steps=steps, args=self.RENDER)
+        expected = header + "2;changed;elm\r\n1;last;end\r\n"
+        self.assertEqual(path.read_bytes(), expected.encode())
+        text, meta = self.launch(path, steps="wait:300", args=self.RENDER)
+        self.assertEqual(text, expected)
+        self.assertIn("2: 2 · changed · elm | 3: 1 · last · end", self.line(meta, "table"))
+
+    def test_table_after_staged_load_includes_the_last_column(self):
+        path = self.folder / "wide.csv"
+        data = "a,b\n" + ("1," + "x" * 250 + "\n") * 5000 + '2,"multi\nline",last\n'
+        path.write_text(data)
+        _, meta = self.launch(path, steps="wait:700,cell:5001:3:changed,wait:700", args=self.RENDER)
+        self.assertIn("@table 5001 rows, 3 columns", meta)
+        self.assertEqual(path.read_text(), data.replace("last", "changed"))
+
     def test_find_moves_the_tables_cursor(self):
         path = self.folder / "trails.csv"
         path.write_bytes(b"id,name\n1,Eagle\n2,Lake\n")
@@ -820,6 +911,47 @@ class ViewTests(AppTestCase):
         path = self.folder / "doc.md"
         _, meta = self.launch(path, steps="wait:300", args=("-renderMarkdown", "NO"))
         self.assertIn("@page off", meta)
+
+    def test_page_find_uses_visible_text_only(self):
+        source = ("# **Hello** [world](https://example.test/hidden)\n\n"
+                  "A *Hello* `world` &amp; goodbye.\n\n"
+                  "| Name | Value |\n|---|---|\n| 🌳 | Hello **world** |\n\n"
+                  "```swift\nlet stars = \"**\"\n```\n")
+        path = self.fixture("find.md", source)
+        text, meta = self.launch(path, steps="wait:300,find,findtype:Hello world,wait:200,findNext", args=self.RENDER)
+        self.assertEqual(self.line(meta, "find"), "@find Hello world | 2/3")
+        self.assertIn('selected "Hello world"', self.line(meta, "page"))
+        self.assertTrue(meta.startswith("1:1 selection \n"), meta[:100])
+        self.assertEqual(text, source)
+        for query, count in (("hidden", "0 results | red"), ("**", "1/1"), ("world & goodbye", "1/1")):
+            with self.subTest(query=query):
+                _, meta = self.launch(path, args=self.RENDER, MODEST_FIND=query)
+                self.assertEqual(self.line(meta, "find"), f"@find {query} | {count}")
+        _, meta = self.launch(path, args=("-renderMarkdown", "NO"), MODEST_FIND="hidden")
+        self.assertEqual(self.line(meta, "find"), "@find hidden | 1/1")
+
+    def test_page_find_crosses_wraps_and_scrolls_in_both_directions(self):
+        phrase = "Пример " + "длинной строки " * 16 + "🌳 конец"
+        path = self.fixture("wrapped.md", phrase + "\n\n" + "Filler.\n\n" * 100 + "**" + phrase + "**\n")
+        steps = f"wait:300,find,findtype:{phrase},wait:250,findPrevious"
+        _, meta = self.launch(path, steps=steps, args=self.RENDER)
+        self.assertIn(" | 2/2", self.line(meta, "find"))
+        self.assertRegex(self.line(meta, "page"), r'top [1-9]\d*, selected "' + phrase + '"')
+        _, meta = self.launch(path, steps=steps + ",findNext", args=self.RENDER)
+        self.assertIn(" | 1/2", self.line(meta, "find"))
+        self.assertIn(f'selected "{phrase}"', self.line(meta, "page"))
+
+    def test_page_find_options_selection_and_read_only_mode(self):
+        source = "# **Alpha**\n\nalpha **Al**phabet ALPHA\n"
+        path = self.fixture("options.md", source)
+        _, meta = self.launch(path, steps="wait:300,pageselect:1:0:1:5,find,words,matchCase", args=self.RENDER)
+        self.assertEqual(self.line(meta, "find"), "@find Alpha | 1/1 | matchCase | words")
+        _, meta = self.launch(path, steps="wait:300,find,regex,findtype:(,findtype:Al.ha", args=self.RENDER)
+        self.assertEqual(self.line(meta, "find"), "@find Al.ha | 1/4 | regex")
+        text, meta = self.launch(path, args=self.RENDER, MODEST_FIND="alpha", MODEST_REPLACE="all")
+        self.assertEqual(self.line(meta, "find"), "@find alpha | 1/4")
+        self.assertEqual(text, source)
+        self.assertEqual(path.read_text(), source)
 
     def test_a_page_links_the_files_agents_name_and_opens_them_at_the_line(self):
         self.fixture("notes/other.md", "The other.\n")
@@ -982,26 +1114,701 @@ class TreeHeadTests(AppTestCase):
         return next(l for l in meta.splitlines() if l.startswith("@treehead "))
 
     def git(self, *args):
-        subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args], cwd=self.folder, check=True, capture_output=True)
+        return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
+                              cwd=self.folder, check=True, capture_output=True).stdout
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD").decode().strip()[:8]
+
+    def test_scopes_leave_commit_review_and_reset_the_filter(self):
+        self.git("init", "-q", "-b", "fixture")
+        sub = self.fixture("src/clean.txt", "clean").parent
+        self.commit("First files")
+        self.fixture("local.txt", "local")
+        scopes = [str(self.folder), str(sub)]
+        (self.work / "state.json").write_text(json.dumps({"files": [], "folders": [], "scopes": scopes}))
+        history = (f"goto:1:1,type:local,open:{self.folder},wait:branch,treedo:changed,"
+                   "commits,wait:history")
+        review = history + ",commits:review,wait:patch"
+        for start, pick, file in [(review, 2, "clean.txt"), (review, 1, "first.txt"), (history, 2, "clean.txt")]:
+            with self.subTest(start=start, pick=pick):
+                text, meta = self.launch(steps=start + f",scopepick:{pick},wait:branch,wait:300", autosave=False)
+                self.assertIn("@folder " + scopes[pick - 1] + "\n", meta)
+                self.assertIn("@tree " + file, meta)
+                self.assertIn("@gitfilter false false", meta)
+                self.assertNotIn("@review ", meta)
+                self.assertNotIn("@commits ", meta)
+                marker = " ↗" if pick == 2 else ""
+                self.assertIn(f"@tabs [•first.txt{marker}]\n", meta)
+                self.assertTrue(text.startswith("localAlpha"))
+
+    def test_git_island_leaves_the_last_row_clear_and_keeps_its_own_height(self):
+        folder = f"open:{self.folder},sidebarwidth:230,"
+        def bars(steps, status="YES"):
+            _, meta = self.launch(steps=folder + steps + ",wait:150", args=("-statusBar", status))
+            if "treedo:last" in steps:
+                self.assertIn("@island inset 44.0 last clear", meta)
+            return next(line for line in meta.splitlines() if line.startswith("@bars "))
+
+        self.assertEqual(bars("wait:250"), "@bars off | 0.0…22.0")
+        self.git("init", "-q", "-b", "feature/long-branch-name-in-a-narrow-sidebar")
+        for i in range(60):
+            self.fixture(f"row-{i}.txt", "test")
+        self.commit("First files")
+        self.assertEqual(bars("wait:branch", "NO"), "@bars 8.0…36.0 | off")
+        self.assertEqual(bars("wait:branch,wait:300,treedo:last"), "@bars 8.0…36.0 | 0.0…22.0")
+        review = "wait:branch,commits,wait:history,commits:review,wait:patch"
+        self.assertEqual(bars(review), "@bars 8.0…36.0 | 0.0…22.0")
+        self.assertEqual(bars(review + ",tab:1"), "@bars 8.0…36.0 | 0.0…22.0")
+        self.assertEqual(bars(review + ",treedo:exitreview"), "@bars 8.0…36.0 | 0.0…22.0")
+
+    def test_git_island_resets_when_the_root_changes_within_a_repo(self):
+        self.git("init", "-q", "-b", "fixture")
+        sub = self.fixture("src/unchanged.txt", "hello").parent
+        edit = self.fixture("src/edit.txt", "before")
+        self.commit("First files")
+        edit.write_text("after")
+        start = f"open:{sub},wait:branch,wait:200,treedo:changed,wait:180"
+        _, meta = self.launch(steps=start + f",open:{edit},wait:350", autosave=False)
+        self.assertIn("@gitfilter true true", meta)
+        self.assertNotIn("@tree unchanged.txt", meta)
+        for review in ("", ",commits,wait:history,commits:review,wait:patch"):
+            with self.subTest(review=review):
+                _, meta = self.launch(steps=start + review + ",folderup,wait:branch,wait:250", autosave=False)
+                self.assertIn("@tree first.txt", meta)
+                self.assertIn("@reference fixture", meta)
+                self.assertIn("@gitfilter false false", meta)
+                self.assertNotIn("@caption ", meta)
+
+    def test_review_split_context_menu_and_view_share_one_setting(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("a.swift", "let id = 1\nlet old = 2\nlet end = 0\n")
+        self.commit("First")
+        path.write_text("let id = 1\nlet new = 3\nlet extra = 4\nlet end = 0\n")
+        self.fixture("b.txt", "created here\n")
+        self.commit("Second")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch"
+        _, state = self.launch(steps=steps, args=("-sideBySide", "NO"))
+        self.assertNotIn("@pane ", state)
+        self.assertIn("@review let old = 2\n@review let new = 3", state)
+        _, state = self.launch(steps=steps + ",review:split,wait:split", args=("-sideBySide", "NO"))
+        self.assertIn("@before let old = 2\n@before \n@before let end = 0", state)
+        self.assertIn("@after let new = 3\n@after let extra = 4\n@after let end = 0", state)
+        _, state = self.launch(steps=steps + ",review:splitView,wait:split,review:next,wait:patch", args=("-sideBySide", "NO"))
+        self.assertIn("@after created here", state)
+        self.assertIn("@before \n", state)
+        for toggle in ["split", "splitLeft", "splitView"]:
+            with self.subTest(toggle=toggle):
+                _, state = self.launch(steps=steps + ",wait:split,review:" + toggle, args=("-sideBySide", "YES"))
+                self.assertNotIn("@pane ", state)
+                self.assertIn("@review let old = 2", state)
+
+    def test_review_split_searches_each_change_and_shared_context_once(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("example.txt", "oldVersion\nshared\n")
+        self.commit("First")
+        path.write_text("newVersion\nshared\n")
+        self.commit("Second")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch,wait:split,find,findtype:"
+        # The first row is a deletion, so the left pane starts active. A common match
+        # stays in the active pane, including after navigating to an added line.
+        for search_steps, query, count, side in [
+            ("Version", "Version", "1/2", "before"),
+            ("Version,findNext", "Version", "2/2", "after"),
+            ("shared", "shared", "1/1", "before"),
+            ("newVersion,findtype:shared", "shared", "1/1", "after"),
+        ]:
+            with self.subTest(search=search_steps):
+                _, state = self.launch(steps=steps + search_steps, args=("-sideBySide", "YES"))
+                self.assertIn(f"@find {query} | {count}", state)
+                self.assertIn(f"@pane {side} top 1 selected {query}", state)
+                self.assertEqual(state.count(f"top 1 selected {query}"), 1)
+
+    def test_review_split_aligns_scroll_in_wrapped_and_unwrapped_panes(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("values.txt", "".join(f"before-{i}\n" for i in range(150)))
+        self.commit("First")
+        path.write_text("".join(f"after-{i} " + "more " * 44 + "\n" for i in range(150)))
+        self.commit("Second")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch,wait:split,review:scroll:65,wait:180"
+        for wrap in ["YES", "NO"]:
+            with self.subTest(wrap=wrap):
+                _, state = self.launch(steps=steps, args=("-sideBySide", "YES", "-softWrap", wrap))
+                self.assertIn("@pane before top 65", state)
+                self.assertIn("@pane after top 65", state)
+
+    def test_closing_document_tabs_while_reviewing_an_image(self):
+        self.git("init", "-q", "-b", "fixture")
+        image = self.folder / "render.png"
+        image.write_bytes(png(200, 80))
+        self.commit("First image")
+        image.write_bytes(png(200, 80, lambda x, y: (x, y, 0, 255)))
+        commit = self.commit("Update image")
+        start = (f"open:{self.second},open:{self.folder},wait:branch,commits,wait:history,commits:review,"
+                 "wait:patch,wait:comparison,review:image:split,review:image:zoom:200")
+        diff = f"[render.png — {commit}~]"
+        for close, remaining in [("1:Close", "second.json | "), ("2:Close", "first.txt | "),
+                                 ("3:Close Other Tabs", "")]:
+            with self.subTest(close=close):
+                _, state = self.launch(steps=start + ",tabmenu:" + close, autosave=False)
+                self.assertIn(f"@tabs {remaining}{diff}\n", state)
+                self.assertIn("@imagediff Split | 100.00% changed | 200x80 PNG | 200%", state)
+                self.assertIn("@picturetools visible", state)
+        _, state = self.launch(steps=start + ",tabmenu:3:Close Other Tabs,closetab", autosave=False)
+        self.assertIn("@reference fixture\n", state)
+        self.assertNotIn("@imagediff", state)
+        self.assertIn("@vacant Select a file", state)
+
+    def test_review_image_modes_read_committed_pixels_only(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.folder / "render.png"
+        path.write_bytes(png(200, 80))
+        self.commit("First image")
+        path.write_bytes(png(200, 80, lambda x, y: (200, 60, 40, 255 if x < 100 else 0)))
+        self.commit("Make one half transparent")
+        path.write_bytes(b"Uncommitted")
+        status = self.git("status", "--porcelain")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch,wait:comparison"
+        for action, expected, detail in [
+            ("wipe:30", "Wipe | 50.00% changed", "wipe 30"),
+            ("split,review:image:zoom:200", "Split | 50.00% changed", "200x80 PNG | 200%"),
+            ("overlay,review:image:amount:25", "Overlay | 50.00% changed", "opacity 25"),
+            ("diff,review:image:amount:100", "Diff | 0.00% changed", "threshold 100")
+        ]:
+            with self.subTest(action=action):
+                _, state = self.launch(steps=steps + ",review:image:" + action, autosave=False)
+                self.assertIn("@imagediff " + expected, state)
+                self.assertIn("@picturetools visible", state)
+                self.assertIn(detail, state)
+        _, state = self.launch(steps=steps + ",toolbarpress:pictureinfo,wait:pictureinfo", autosave=False)
+        self.assertIn("@reviewinfo Before: Name = render.png", state)
+        self.assertIn("After: Name = render.png", state)
+        self.assertEqual(state.count("200 × 80 px"), 2)
+        _, state = self.launch(steps=steps + ",treedo:exitreview,wait:200", autosave=False)
+        self.assertNotIn("@imagediff", state)
+        self.assertIn("@reference fixture\n", state)
+        self.assertEqual(self.git("status", "--porcelain"), status)
+        self.assertEqual(path.read_bytes(), b"Uncommitted")
+
+    def test_review_single_images_and_broken_blob(self):
+        self.git("init", "-q", "-b", "fixture")
+        old = self.folder / "a.png"
+        old.write_bytes(png(20, 10))
+        self.commit("First image")
+        old.unlink()
+        (self.folder / "b.png").write_bytes(png(31, 23, lambda x, y: (x, y, 0, 255)))
+        bad = self.folder / "c.png"
+        bad.write_bytes(b"bad\0")
+        self.commit("Delete one and add two")
+        bad.write_bytes(png(30, 20))
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch"
+        _, state = self.launch(steps=steps + ",toolbarpress:pictureinfo,wait:pictureinfo")
+        self.assertIn("@imagediff Image | Deleted · 20 × 10", state)
+        self.assertIn("@reviewinfo File: Name = a.png", state)
+        self.assertIn("20 × 10 px", state)
+        (self.folder / "b.png").write_bytes(png(12, 12))
+        _, state = self.launch(steps=steps + ",review:next,wait:patch,review:image:zoom:800,toolbarpress:picturefit,"
+                              "toolbarpress:picturechess,toolbarpress:picturegrid,toolbarpress:pictureinfo,wait:pictureinfo",
+                              args=("-pictureChessboard", "NO", "-pictureGrid", "NO"))
+        self.assertIn("@picturetools visible", state)
+        self.assertIn("@imagediff Image | Added · 31 × 23 | 31x23 PNG | 100% | fit | chessboard | grid", state)
+        self.assertIn("31 × 23 px", state)
+        self.assertNotIn("12 × 12 px", state)
+        _, state = self.launch(steps=steps + ",review:3,wait:patch")
+        self.assertNotIn("@imagediff", state)
+        self.assertNotIn("@picturetools", state)
+        self.assertIn("@review Binary file", state)
+
+    def test_review_svg_switches_to_searchable_source(self):
+        self.git("init", "-q", "-b", "fixture")
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">'
+               '<rect width="100" height="100" fill="red"/></svg>')
+        path = self.fixture("art.svg", svg)
+        self.commit("Red")
+        path.write_text(svg.replace("red", "green"))
+        self.commit("Green")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch,wait:comparison"
+        _, state = self.launch(steps=steps + ",review:image:source,find,findtype:green,wait:100")
+        self.assertIn("@imagediff Source | 100.00% changed", state)
+        self.assertNotIn("@picturetools", state)
+        self.assertIn("@find green | 1/1", state)
+        _, state = self.launch(steps=steps + ",review:image:source,review:image:split")
+        self.assertIn("@imagediff Split | 100.00% changed", state)
+        self.assertIn("@picturetools visible", state)
+
+        _, state = self.launch(steps=steps + ",review:image:source,wait:split", args=("-sideBySide", "YES"))
+        self.assertIn('@before <svg', state)
+        self.assertIn('@after <svg', state)
+        _, state = self.launch(steps=steps + ",review:image:source,wait:split,review:image:split", args=("-sideBySide", "YES"))
+        self.assertIn("@imagediff Split", state)
+        self.assertNotIn("@pane ", state)
+
+    def test_review_image_range_avoids_unselected_changes(self):
+        self.git("init", "-q", "-b", "fixture")
+        for width in [10, 12, 16, 20]:
+            (self.folder / "image.png").write_bytes(png(width, 10))
+            self.commit(f"Width {width}")
+        state = self.review_selection("1:2", ",wait:comparison")
+        self.assertIn("@imagediff Wipe | 40.00% changed | 20x10 PNG", state)
+        state = self.review_selection("1:3")
+        self.assertNotIn("@imagediff", state)
+        self.assertIn("@review Binary file", state)
+
+    def test_review_uses_commit_blobs_and_returns_to_the_edit(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("First version")
+        path = self.fixture("a [b].txt", "historical\n")
+        self.commit("Create example")
+        path.write_text("updated\n")
+        commit = self.commit("Update example")
+        path.write_text("uncommitted\n")
+        status = self.git("status", "--porcelain")
+        steps = (f"open:{self.folder},wait:branch,commits,wait:history,commits:{commit},"
+                 "wait:history,commits:review,wait:patch")
+        _, meta = self.launch(steps=steps, autosave=False)
+        self.assertIn("@reference " + commit + "\n", meta)
+        self.assertNotIn("@review @@", meta)
+        self.assertIn("@review historical\n", meta)
+        self.assertIn("@review updated\n", meta)
+        self.assertNotIn("uncommitted", meta)
+        self.assertNotIn("@commits ", meta)
+        text, meta = self.launch(steps="goto:1:1,type:local," + steps + ",press:escape,wait:250", autosave=False)
+        self.assertIn("@reference fixture\n", meta)
+        self.assertNotIn("@review ", meta)
+        self.assertTrue(text.startswith("localAlpha"))
+        self.assertEqual(self.git("status", "--porcelain"), status)
+        self.assertEqual(path.read_text(), "uncommitted\n")
+
+    def test_review_tabs_preview_keep_and_exit_from_the_sidebar(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.fixture("third.txt", "last file\n")
+        commit = self.commit("First files")
+        start = (f"goto:1:1,type:local,open:{self.folder},wait:500,commits,wait:450,"
+                 "commits:review,wait:450,treedo:doubleclick,review:next,review:next,wait:350")
+        _, state = self.launch(steps=start, autosave=False)
+        self.assertIn(f"@tabs •first.txt | first.txt — {commit} | [third.txt — {commit}~]\n", state)
+        self.assertIn("@gitfilter false hidden", state)
+        self.assertIn("@review last file", state)
+        text, state = self.launch(steps=start + ",tab:1,tab:2,wait:350,type:ignored,tabmenu:2", autosave=False)
+        self.assertIn(f"@tabs •first.txt | [first.txt — {commit}] | third.txt — {commit}~", state)
+        self.assertIn("@review Alpha beta", state)
+        size = len(self.git("show", "HEAD:first.txt"))
+        self.assertIn(f"@tree first.txt  {size} B  [A]  <", state)
+        self.assertIn("tabmenu 2: Close", self.trace.decode())
+        self.assertNotIn("Rename", self.trace.decode())
+        self.assertTrue(text.startswith("localAlpha"))
+        self.assertNotIn("ignored", text)
+        text, state = self.launch(steps=start + ",treedo:exitreview,wait:250", autosave=False)
+        self.assertIn("@reference fixture\n", state)
+        self.assertIn("@tabs [•first.txt]\n", state)
+        self.assertIn("@gitfilter false false", state)
+        self.assertNotIn("@caption ", state)
+        self.assertNotIn("@review ", state)
+        self.assertTrue(text.startswith("localAlpha"))
+
+    def test_review_file_arrows_wrap_in_both_directions(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.fixture("third.txt", "last file\n")
+        self.commit("First files")
+        start = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch"
+        _, last = self.launch(steps=start + ",review:prev,wait:patch")
+        self.assertIn(" | third.txt | 3/3\n", last)
+        self.assertIn("@review last file", last)
+        _, first = self.launch(steps=start + ",review:3,review:next,wait:patch")
+        self.assertIn(" | first.txt | 1/3\n", first)
+        self.assertIn("@review Alpha beta", first)
+
+    def test_review_exit_follows_the_document_selected_during_review(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("First files")
+        start = (f"open:{self.folder},open:{self.second},wait:branch,commits,wait:history,"
+                 "commits:review,wait:patch,tab:1")
+        for return_to_diff in ["", ",tab:3"]:
+            with self.subTest(return_to_diff=return_to_diff):
+                _, state = self.launch(steps=start + return_to_diff + ",treedo:exitreview,wait:250", autosave=False)
+                self.assertIn("@tabs [first.txt] | second.json", state)
+                self.assertRegex(state, r"(?m)^@tree first[.]txt .* <$")
+                self.assertNotRegex(state, r"(?m)^@tree second[.]json .* <$")
+
+    def test_review_document_tab_and_closing_one_diff_keep_the_review(self):
+        self.git("init", "-q", "-b", "fixture")
+        commit = self.commit("Start")
+        start = (f"open:{self.folder},wait:500,commits,wait:450,commits:review,wait:450,"
+                 "treedo:doubleclick,review:next,wait:350")
+        text, state = self.launch(steps=start + ",tab:1,type:local", autosave=False)
+        self.assertIn(f"@tabs [•first.txt] | first.txt — {commit} | second.json — {commit}~", state)
+        self.assertIn(f"@reference {commit}\n", state)
+        self.assertTrue(text.startswith("localAlpha"))
+        _, state = self.launch(steps=start + ",closetab,wait:350", autosave=False)
+        self.assertIn(f"@tabs first.txt | [first.txt — {commit}]\n", state)
+        self.assertIn(f"@reference {commit}\n", state)
+        self.assertIn("@review Alpha beta", state)
+        _, state = self.launch(steps=start + ",closetab,closetab,wait:250", autosave=False)
+        self.assertIn("@reference fixture\n", state)
+        self.assertIn("@tabs [first.txt]\n", state)
+
+    def test_review_find_searches_the_patch_instead_of_the_document(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("Start")
+        self.fixture("history.txt", "historical line\n")
+        self.commit("New file")
+        _, state = self.launch(steps=f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch",
+                               MODEST_FIND="historical")
+        self.assertIn("@find historical | 1/1", state)
+
+    def test_review_chevrons_follow_branch_after_hash_search(self):
+        self.git("init", "-q", "-b", "fixture")
+        data = "".join(f"commit refs/heads/fixture\ncommitter Test <t@example.com> {1600000000+i*86460} +0000\n"
+                       f"data 5\nDay {i}\nM 100644 inline note.txt\ndata 2\n{i}\n\n" for i in range(3))
+        subprocess.run(["git", "fast-import", "--quiet"], input=data.encode(), cwd=self.folder, check=True)
+        latest, middle, first = [h[:8] for h in self.git("log", "--format=%H").decode().splitlines()]
+        steps = (f"open:{self.folder},wait:branch,commits,wait:history,commits:{middle},wait:history,"
+                 "commits:review,wait:patch")
+        _, state = self.launch(steps=steps)
+        self.assertIn(f"@commitnav 2020-09-14 12:27 | {first} | {latest}\n", state)
+        _, state = self.launch(steps=steps + ",review:older,wait:500")
+        self.assertIn(f"@reference {first}\n", state)
+        self.assertIn(f"@commitnav 2020-09-13 12:26 | - | {middle}\n", state)
+        self.assertIn("@caption Day 0\n", state)
+        self.assertIn("@review 0\n", state)
+        _, state = self.launch(steps=steps + ",review:newer,wait:500,commits,wait:450")
+        self.assertIn(f"@reference {latest}\n", state)
+        self.assertIn(f"@commitnav 2020-09-15 12:28 | {middle} | -\n", state)
+        self.assertIn("@review 2\n", state)
+        self.assertIn(f"@commits * {latest} Day 2", state)
+
+    def test_review_sidebar_count_stays_fixed_while_tooltip_follows_active_diff(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("First files")
+        self.fixture("a.txt", "a\n")
+        earlier = self.commit("Describe the first change\n\nKeep this detailed explanation.\nAnother line.")
+        self.fixture("b.txt", "b\n")
+        latest = self.commit("Describe the second change\n\nSecond explanation.")
+        steps = (f"open:{self.folder},wait:500,commits,wait:450,commits:select:1:2,"
+                 "commits:review,wait:550")
+        _, first = self.launch(steps=steps)
+        self.assertIn(f"@reference {earlier}…{latest}\n", first)
+        self.assertIn("@caption 2 commits\n", first)
+        self.assertIn("@captiontip Keep this detailed explanation.\n@captiontip Another line.", first)
+        self.assertIn("@captiontip t <t@example.com>", first)
+        self.assertIn("@captiontip " + self.git("rev-parse", earlier).decode(), first)
+        self.assertIn("@captiontip " + self.git("log", "-1", "--format=%ci", earlier).decode(), first)
+        date = self.git("log", "-1", "--format=%ci", earlier).decode()[:16]
+        self.assertIn(f"@commitnav {date} | - | {latest}\n", first)
+        _, second = self.launch(steps=steps + ",review:newer,wait:350")
+        self.assertIn(f"@reference {earlier}…{latest}\n", second)
+        self.assertIn("@caption 2 commits\n", second)
+        self.assertIn("@captiontip Second explanation.", second)
+        self.assertNotIn("Keep this detailed explanation.", second)
+        self.assertIn("@captiontip Parent  " + self.git("rev-parse", earlier).decode(), second)
+        self.assertIn("@caption 3 commits\n", self.review_selection("1:2:3"))
+
+    def test_review_details_button_opens_one_commit_with_all_tags(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("First files")
+        parent = self.git("rev-parse", "HEAD").decode().strip()
+        self.fixture("a.txt", "a\n")
+        self.commit("Update file\n\nDetailed message.\n\nReviewed-by: Another person")
+        current = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("tag", "alpha")
+        self.git("tag", "-a", "beta", "-m", "Annotated")
+        state = self.review_selection("1", extra=",review:info,wait:250")
+        self.assertIn("@caption Update file\n", state)
+        self.assertIn("@commitinfo Update file\n", state)
+        self.assertIn("@commitinfo Detailed message.\n", state)
+        self.assertIn("@commitinfo Reviewed-by: Another person", state)
+        self.assertIn("@commitinfo Tags\talpha  ·  beta\n", state)
+        self.assertIn("@commitinfo Branches\tfixture\n", state)
+        self.assertIn("@commitinfo Author\tt <t@example.com>", state)
+        self.assertIn("@commitinfo Committed\t" + self.git("log", "-1", "--format=%ci").decode(), state)
+        self.assertIn(f"@commitinfo Commit\t{current}\n", state)
+        self.assertIn(f"@commitinfo Parent\t{parent}\n", state)
+
+    def test_review_details_open_from_count_and_include_only_selected_commits(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("First files")
+        self.fixture("a.txt", "a\n")
+        self.commit("Other task")
+        self.fixture("b.txt", "b\n")
+        self.commit("Update file")
+        state = self.review_selection("1:3", extra=",review:caption,wait:250")
+        self.assertIn("@caption 2 commits\n", state)
+        self.assertIn("@gitfilter false hidden", state)
+        self.assertIn("@commitinfo First files\n", state)
+        self.assertIn("@commitinfo Update file\n", state)
+        self.assertNotIn("@commitinfo Other task", state)
+
+    def test_review_nonadjacent_commits_and_root(self):
+        self.git("init", "-q", "-b", "fixture")
+        oldest = self.commit("Create fixture")
+        self.fixture("skipped.txt", "skip this\n")
+        omitted = self.commit("Unrelated")
+        self.fixture("new.txt", "addition\n")
+        latest = self.commit("Add report")
+        _, meta = self.launch(steps=f"open:{self.folder},wait:400,commits,wait:400,commits:select:1:3,"
+                                    "commits:review,wait:450,review:next,wait:400")
+        self.assertIn(f"@reference {oldest}…{latest}\n", meta)
+        self.assertIn("@caption 2 commits\n", meta)
+        self.assertIn(f"@review {latest} A new.txt", meta)
+        self.assertIn(f"@review {oldest} A first.txt", meta)
+        self.assertNotIn(f"@review {omitted}", meta)
+        self.assertIn("@review addition", meta)
+        self.assertIn(" | new.txt | 2/3\n", meta)
+        self.assertIn("@tree new.txt  9 B  [A]  <", meta)
+        self.assertNotIn("skipped.txt", meta)
+
+    def test_review_uses_changed_tree_rows_and_restores_working_tree(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.fixture("src/lib/old.txt", "old\n")
+        self.commit("First")
+        self.fixture("src/lib/old.txt", "changed\n")
+        self.fixture("src/lib/new.txt", "new\n")
+        self.git("add", "-A")
+        args = ("-treeCompactFolders", "YES", "-treeDetail", "size", "-treeGitMarks", "YES")
+        steps = f"open:{self.folder},wait:450,treedo:changed,wait:350"
+        _, working = self.launch(steps=steps, args=args)
+        def rows(meta):
+            return [line.removesuffix("  <") for line in meta.splitlines() if line.startswith("@tree ")]
+        self.assertEqual(rows(working), ["@tree src/lib/  [•M]", "@tree   new.txt  4 B  [A]", "@tree   old.txt  8 B  [M]"])
+        self.commit("Update")
+        self.fixture("src/lib/old.txt", "working copy\n")
+        self.fixture("local.txt", "local\n")
+        steps += ",commits,wait:400,commits:review,wait:500,treedo:down,treedo:refresh,wait:400"
+        _, historical = self.launch(steps=steps, args=args)
+        self.assertEqual(rows(historical), rows(working))
+        self.assertIn("@tree   old.txt  8 B  [M]  <", historical)
+        self.assertIn("@gitfilter true hidden", historical)
+        self.assertIn("@review changed", historical)
+        _, restored = self.launch(steps=steps + ",review:done,wait:350", args=args)
+        self.assertIn("@gitfilter true true", restored)
+        self.assertIn("@reference fixture", restored)
+        self.assertIn("@tree   old.txt  13 B  [M]", restored)
+        self.assertIn("@tree local.txt  6 B  [?]", restored)
+        self.assertNotIn("@tree   new.txt", restored)
+        self.assertNotIn("@tree first.txt", restored)
+
+    def review_selection(self, rows="1:2", extra="", args=()):
+        steps = (f"open:{self.folder},wait:branch,commits,wait:history,commits:select:{rows},"
+                 "commits:review,wait:patch")
+        return self.launch(steps=steps + extra, args=args)[1]
+
+    def test_review_combines_change_then_delete_against_original(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("src/lib/item.txt", "before\n")
+        self.commit("Start")
+        path.write_text("after\n")
+        earlier = self.commit("Change file")
+        path.unlink()
+        latest = self.commit("Remove file")
+        state = self.review_selection(args=("-treeCompactFolders", "NO", "-treeDetail", "size"))
+        self.assertIn("@tree src/  [•M]\n@tree   lib/  [•M]", state)
+        self.assertEqual(state.count("@tree     item.txt"), 1)
+        self.assertIn("@tree     item.txt  7 B  [D]  <", state)
+        self.assertIn(f"@review {earlier}…{latest} D src/lib/item.txt", state)
+        self.assertIn(" | 1/1\n", state)
+        self.assertIn("@review before", state)
+        self.assertNotIn("@review after", state)
+        self.assertFalse(path.exists())
+
+    def test_review_combines_revisions_and_drops_reverted_paths(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("file.txt", "before\n")
+        undo = self.fixture("undo.txt", "unchanged\n")
+        self.commit("Base")
+        path.write_text("temporary\n")
+        undo.write_text("temporary\n")
+        temp = self.fixture("temp.txt", "temporary\n")
+        earlier = self.commit("First change")
+        path.write_text("final\n")
+        undo.write_text("unchanged\n")
+        temp.unlink()
+        latest = self.commit("Last change")
+        path.write_text("working copy\n")
+        state = self.review_selection(extra=",treedo:doubleclick,review:older,wait:350")
+        self.assertEqual(state.count("@tree file.txt"), 1)
+        self.assertNotIn("@tree undo.txt", state)
+        self.assertNotIn("@tree temp.txt", state)
+        self.assertIn("@caption 2 commits\n", state)
+        self.assertIn(f"@tabs first.txt | [file.txt — {earlier}…{latest}]\n", state)
+        self.assertIn(" | 1/1\n", state)
+        self.assertIn("@review before\n@review final", state)
+        self.assertNotIn("temporary", state)
+        self.assertEqual(path.read_text(), "working copy\n")
+
+    def test_review_combines_root_and_rename(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.fixture("old.txt", "original\n")
+        earlier = self.commit("Base")
+        self.git("mv", "old.txt", "a.txt")
+        latest = self.commit("Rename")
+        state = self.review_selection()
+        self.assertNotIn("@tree old.txt", state)
+        self.assertIn(f"@review {earlier}…{latest} A a.txt", state)
+        self.assertIn("@review original", state)
+
+    def test_review_follows_a_rename_through_rewrite_and_name_reuse(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.fixture("old.txt", "original\n")
+        self.commit("Start")
+        self.git("mv", "old.txt", "a.txt")
+        earlier = self.commit("Move")
+        self.fixture("a.txt", "rewritten\n")
+        self.fixture("old.txt", "unrelated\n")
+        latest = self.commit("Rewrite")
+        state = self.review_selection()
+        self.assertIn(f"@review {earlier}…{latest} R a.txt", state)
+        self.assertIn("old.txt → a.txt", state)
+        self.assertIn("@review original\n@review rewritten", state)
+        self.assertNotIn("@review unrelated", state)
+        self.assertIn(f"@review {latest} A old.txt", state)
+
+    def test_review_skips_unselected_edits_to_the_same_path(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("note.txt", "a\n1\nb\n2\nc\n")
+        self.commit("Base")
+        path.write_text("A\n1\nb\n2\nc\n")
+        self.commit("First")
+        path.write_text("A\n1\nSKIPPED\n2\nc\n")
+        self.commit("Skipped")
+        path.write_text("A\n1\nSKIPPED\n2\nC\n")
+        self.commit("Last")
+        index = (self.folder / ".git/index").read_bytes()
+        state = self.review_selection("1:3")
+        self.assertEqual(state.count("@tree note.txt"), 1)
+        self.assertIn("@review a\n@review A", state)
+        self.assertIn("@review b\n", state)
+        self.assertIn("@review c\n@review C", state)
+        self.assertNotIn("SKIPPED", state)
+        self.assertNotIn("Showing selected patches separately", state)
+        self.assertEqual((self.folder / ".git/index").read_bytes(), index)
+
+    def test_review_overlapping_skipped_edits_keep_both_patches_in_one_tab(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("note.txt", "zero\n")
+        self.commit("Base")
+        for value in ["one", "two", "three"]:
+            path.write_text(value + "\n")
+            self.commit(value)
+        state = self.review_selection("1:3")
+        self.assertEqual(state.count("@tree note.txt"), 1)
+        self.assertIn("Showing selected patches separately", state)
+        self.assertIn("@review zero\n@review one", state)
+        self.assertIn("@review two\n@review three", state)
+        self.assertEqual(state.splitlines().count("@review two"), 1)  # Only the old line in the last patch.
+
+    def test_history_message_search_and_double_click(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("Start")
+        self.fixture("old.txt", "move me\n")
+        self.commit("Plan [v2]")
+        self.git("mv", "old.txt", "new.txt")
+        renamed = self.commit("Ship [v2]")
+        self.fixture("other.txt", "other\n")
+        self.commit("Other task")
+        steps = f"open:{self.folder},wait:400,commits,commits:absent,commits:SHIP [v2],wait:550"
+        _, meta = self.launch(steps=steps + ",commits:double:1,wait:500")
+        self.assertIn(f"@review {renamed} R new.txt", meta)
+        self.assertIn("old.txt → new.txt", meta)
+        self.assertIn("@review No text changes", meta)
+        self.assertNotIn("@review diff --git", meta)
+
+    def test_history_loads_more_on_scroll_and_keeps_selection(self):
+        self.git("init", "-q", "-b", "fixture")
+        data = "".join(f"commit refs/heads/fixture\ncommitter Test <t@example.com> {1600000000+i} +0000\n"
+                       f"data 8\nRow {i:04d}\n\n" for i in range(110))
+        subprocess.run(["git", "fast-import", "--quiet"], input=data.encode(), cwd=self.folder, check=True)
+        _, meta = self.launch(steps=f"open:{self.folder},wait:400,commits,wait:400,commits:select:2:5,"
+                                    "commits:bottom,wait:400,commits:bottom,wait:300")
+        rows = [line for line in meta.splitlines() if line.startswith(("@commits -", "@commits *"))]
+        self.assertEqual(len(rows), 110)
+        self.assertTrue(rows[-1].endswith("Row 0000"))
+        self.assertEqual([i for i, line in enumerate(rows) if line.startswith("@commits *")], [1, 4])
 
     def test_changed_files_button_is_dimmed_outside_a_repository(self):
         _, meta = self.launch(steps=f"open:{self.folder},wait:400")
         self.assertEqual(self.head(meta), f"@treehead {self.folder}  dimmed: changes")
 
+    def test_typing_immediately_after_up_searches_the_parent_tree(self):
+        active = self.fixture("Work/main.txt", "keep this text")
+        self.fixture("Notes/readme.txt", "notes")
+        steps = f"open:{active.parent},wait:300,folderup,press:n,press:o,press:t,wait:400"
+        text, meta = self.launch(active, steps=steps, autosave=False)
+        self.assertEqual(text, "keep this text")
+        self.assertIn("@treesearch not\n", meta)
+        self.assertIn("@tree {Not}es/  <", meta)
+
+    def test_slow_folder_shows_progress_only_while_open_and_reading(self):
+        self.fixture("Work/readme.txt", "notes")
+        self.fixture("Other/second.txt", "other")
+        args = ("-treeCompactFolders", "NO")
+
+        def expand(delay):
+            return f"open:{self.folder},wait:450,treedo:delayread:{delay},treedo:disclose:Work,wait:300"
+
+        _, loading = self.launch(steps=expand(2500), args=args)
+        self.assertIn("@tree Work/  [loading]", loading)
+        self.assertNotIn("@tree Other/  [loading]", loading)
+        self.assertNotIn("readme.txt", loading)
+        _, closed = self.launch(steps=expand(2500) + ",treedo:disclose:Work,wait:200", args=args)
+        self.assertNotIn("[loading]", closed)
+        self.assertNotIn("readme.txt", closed)
+        _, settled = self.launch(steps=expand(650) + ",treedo:disclose:Work,wait:600", args=args)
+        self.assertNotIn("[loading]", settled)
+        self.assertNotIn("readme.txt", settled)
+        _, finished = self.launch(steps=expand(300) + ",wait:350", args=args)
+        self.assertNotIn("[loading]", finished)
+        self.assertIn("@tree   readme.txt", finished)
+
+    def test_disclosure_edges_expand_nested_folders_and_focus_search(self):
+        self.fixture("Work/Notes/readme.txt", "notes")
+        steps = (f"open:{self.folder},wait:400,treedo:discloseLeft:Work,wait:350,"
+                 "treedo:discloseRight:Work/Notes,wait:350,press:r,press:e,press:a,wait:250")
+        text, meta = self.launch(steps=steps, args=("-treeCompactFolders", "NO"), autosave=False)
+        self.assertEqual(text, "notes")
+        self.assertIn("@treesearch rea\n", meta)
+        self.assertIn("@tree     {rea}dme.txt", meta)
+
+    def test_disclosure_click_routes_typing_to_tree_search(self):
+        self.fixture("Work/Notes/readme.txt", "notes")
+        steps = f"open:{self.folder},wait:350,treedo:disclose:Work,press:n,press:o,press:t,wait:400"
+        text, meta = self.launch(steps=steps, args=("-treeCompactFolders", "NO"), autosave=False)
+        self.assertEqual(text, self.first.read_bytes().decode())
+        self.assertIn("@treesearch not\n", meta)
+        self.assertIn("@tree   {Not}es/  <", meta)
+        steps = f"open:{self.folder},wait:350,tree:Work,wait:300,treedo:disclose:Work,press:w,wait:250"
+        text, meta = self.launch(steps=steps, args=("-treeCompactFolders", "NO"), autosave=False)
+        self.assertEqual(text, self.first.read_bytes().decode())
+        self.assertIn("@tree {W}ork/  <", meta)
+        self.assertNotIn("Notes/", meta)
+
+    def test_backspace_dismisses_tree_search_and_clears_the_last_highlight(self):
+        self.fixture("Work/main.txt", "unchanged")
+        steps = f"open:{self.folder},wait:300,treedo:focus,press:w,press:o,press:backspace,press:backspace,wait:200"
+        text, meta = self.launch(steps=steps, autosave=False)
+        self.assertEqual(text, self.first.read_bytes().decode())
+        self.assertNotIn("@treesearch ", meta)
+        self.assertIn("@tree Work/  <", meta)
+        _, meta = self.launch(steps=steps + ",press:s,press:e,press:c,wait:250", autosave=False)
+        self.assertIn("@treesearch sec\n", meta)
+        self.assertIn("@tree {sec}ond.json", meta)
+
     def test_up_offers_the_way_back_and_back_takes_it(self):
         sub = self.fixture("src/lib.txt", "ok").parent
         _, meta = self.launch(steps=f"open:{sub},wait:400,folderup,wait:400")
         self.assertEqual(self.head(meta), f"@treehead {self.folder}  back: src  dimmed: changes")
-        _, meta = self.launch(steps=f"open:{sub},wait:400,folderup,wait:400,folderback,wait:400")
+        _, meta = self.launch(steps=f"open:{sub},wait:400,folderup,wait:400,folderback,press:l,wait:400", autosave=False)
         self.assertEqual(self.head(meta), f"@treehead {sub}  dimmed: changes")
+        self.assertIn("@treesearch l\n", meta)
         _, meta = self.launch(steps=f"open:{sub},wait:400,folderup,wait:400,press:a,wait:300", autosave=False)
         self.assertEqual(self.head(meta), f"@treehead {self.folder}  dimmed: changes")   # any key forgets the way back
 
     def test_a_folder_becomes_the_root(self):
         self.fixture("src/lib.txt", "ok")
-        _, meta = self.launch(steps=f"open:{self.folder},wait:400,treedo:root:src,wait:400")
+        _, meta = self.launch(steps=f"open:{self.folder},wait:400,treedo:root:src,press:l,wait:400", autosave=False)
         self.assertIn(f"@folder {self.folder / 'src'}\n", meta)
-        self.assertIn("@tree lib.txt", meta)
+        self.assertIn("@tree {l}ib.txt", meta)
         self.assertNotIn("@tree first.txt", meta)
 
     def test_changed_only_lists_what_differs_from_head_with_its_folders_open(self):
@@ -1290,6 +2097,84 @@ def png(width, height, pixel=lambda x, y: (200, 60, 40, 255)):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+class ModelTests(AppTestCase):
+    RENDER = ("-renderMarkdown", "YES", "-statusBar", "YES")
+    USD = """#usda 1.0
+(
+    defaultPrim = "Group"
+    upAxis = "Y"
+    startTimeCode = 0
+    endTimeCode = 48
+    timeCodesPerSecond = 24
+)
+def Xform "Group" {
+    def Cube "Box" {
+        double size = 1.4
+        double xformOp:rotateY.timeSamples = {
+            0: 0,
+            48: 180,
+        }
+        uniform token[] xformOpOrder = ["xformOp:rotateY"]
+    }
+}
+"""
+
+    def test_usda_source_and_rendered_geometry(self):
+        path = self.fixture("scene.usda", self.USD)
+        text, meta = self.launch(path, steps="wait:1100", args=self.RENDER)
+        self.assertIn("@model 1 meshes,", meta)
+        self.assertIn("USDA, 100%", meta)
+        self.assertIn("@render button", meta)
+        self.assertEqual(text, self.USD)
+        text, meta = self.launch(path, steps="wait:250", args=("-renderMarkdown", "NO"))
+        self.assertIn("@model off", meta)
+        self.assertIn("@render button", meta)
+        self.assertEqual(text, self.USD)
+
+    def test_model_controls_and_animation_dont_edit_the_source(self):
+        path = self.fixture("animated.usda", self.USD)
+        steps = ("wait:1100,model:orbit:0.2:0.3,model:pan:30:25,model:closer,"
+                 "toolbarpress:modelwire,model:play,wait:200,model:play,wait:100")
+        _, meta = self.launch(path, steps=steps, args=self.RENDER)
+        self.assertIn("USDA, 125% yaw 0.75 pitch 0.65", meta)
+        self.assertRegex(meta, r"wireframe paused 0\.[1-9]\d/2.00")
+        _, meta = self.launch(path, steps=steps + ",model:reset,toolbarpress:modelmaterials,wait:100", args=self.RENDER)
+        self.assertIn("USDA, 100% yaw 0.55 pitch 0.35 pan 0.000 0.000 materials paused", meta)
+        self.assertEqual(path.read_text(), self.USD)
+
+    def test_solid_dark_background_and_reset_are_independent(self):
+        path = self.fixture("mesh.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+        steps = ("wait:1000,model:orbit:0.2:0.3,model:closer,toolbarpress:modeldark,"
+                 "toolbarpress:modelsolid,wait:200,press:0,wait:150")
+        _, meta = self.launch(path, steps=steps, args=self.RENDER)
+        self.assertIn("OBJ, 100% yaw 0.55 pitch 0.35 pan 0.000 0.000 solid dark", meta)
+
+    def test_binary_stl_shows_the_model_even_with_formatting_off(self):
+        path = self.folder / "triangle.stl"
+        data = bytes(80) + struct.pack("<I12fH", 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0)
+        path.write_bytes(data)
+        _, meta = self.launch(path, steps="wait:1000,press:a,wait:150", args=("-renderMarkdown", "NO"))
+        self.assertIn("@model 1 meshes, 3 vertices, STL", meta)
+        self.assertIn("@render no button", meta)
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_model_goes_away_with_its_tab_and_late_imports_are_ignored(self):
+        path = self.fixture("mesh.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+        steps = f"wait:900,open:{self.first},wait:250,tab:1,wait:900"
+        _, meta = self.launch(path, steps=steps, args=self.RENDER)
+        self.assertIn("@model 1 meshes, 3 vertices, OBJ", meta)
+        _, meta = self.launch(path, steps=f"open:{self.first},wait:850", args=self.RENDER)
+        self.assertIn("@model off", meta)
+        self.assertIn("@render no button", meta)
+
+    def test_empty_scene_keeps_its_source_accessible(self):
+        path = self.fixture("empty.usda", "#usda 1.0\n")
+        text, meta = self.launch(path, steps="wait:950", args=self.RENDER)
+        self.assertIn("@model failed", meta)
+        self.assertIn("@render button", meta)
+        self.assertEqual(text, path.read_text())
+
+
 class PictureTests(AppTestCase):
     """A picture file shown as the picture: its size and zoom, the chessboard and the grid, and what is not a picture after all."""
     # (the toggles are remembered: every run starts from the same two, whatever the last one left)
@@ -1315,6 +2200,7 @@ class PictureTests(AppTestCase):
         self.assertTrue(shown.startswith("6000x3000 PNG | "), shown)
         self.assertIn("| fit |", shown)
         self.assertLess(float(shown.split(" | ")[1].rstrip("%")), 100)   # narrowed to the window
+        self.assertRegex(shown, r"at (0,\d+|\d+,0) ")  # touches at least two edges
 
     def test_zoom_steps_actual_size_and_fit(self):
         path = self.folder / "p.png"

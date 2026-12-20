@@ -30,7 +30,7 @@ import AppKit
     private lazy var choices = ChoiceController()
     private lazy var choicePopover = Popup.Drop(content: choices)
     private var branch: String?
-    /// With a folder open the branch stands under its path in the sidebar, and nowhere else — the bar keeps
+    /// With a folder open the branch stands at the foot of the sidebar, and nowhere else — the bar keeps
     /// it only for a file opened on its own, which has no sidebar to say it.
     private var barBranch: String? { tree != nil ? nil : branch }
     private var gitRequest = 0
@@ -38,6 +38,9 @@ import AppKit
     private var watcher: Watcher?
     private var watched = [String]()
     private var treeChanged = false
+    private var commitHistory: CommitHistory?
+    private var review: CommitReview?
+    private weak var beforeReview: NSResponder?
     private var tree: FileTreeController?
     private var split: NSSplitViewController?
     private lazy var outline = OutlineController()
@@ -155,6 +158,24 @@ import AppKit
                         resume()
                         return
                     }
+                    if step == "wait:branch" || step == "wait:history" || step == "wait:patch" || step == "wait:comparison" || step == "wait:pictureinfo" || step == "wait:split" {
+                        let deadline = ProcessInfo.processInfo.systemUptime + 5
+                        @MainActor func resume() {
+                            let ready = switch step {
+                            case "wait:branch": self.tree?.branch != nil
+                            case "wait:history": self.commitHistory?.loading == false
+                            case "wait:split": self.review?.split != nil
+                            case "wait:pictureinfo": self.find?.pictureInfoShown == true
+                            case "wait:comparison": self.review?.imageBar?.canvas.delta != nil
+                            default: self.review?.loaded == true
+                            }
+                            if ready { proceed(); return }
+                            if ProcessInfo.processInfo.systemUptime > deadline { exit(2) }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { resume() }
+                        }
+                        resume()
+                        return
+                    }
                     if step.hasPrefix("wait:") {
                         DispatchQueue.main.asyncAfter(deadline: .now() + (Double(step.dropFirst(5)) ?? 0) / 1000) { proceed() }
                         return
@@ -195,6 +216,12 @@ import AppKit
                     let parts = step.dropFirst(8).split(separator: ":", maxSplits: 1).map(String.init)
                     let listed = find?.tabs.debugMenu((Int(parts[0]) ?? 1) - 1, choose: parts.count > 1 ? parts[1] : nil) ?? ""
                     FileHandle.standardError.write("tabmenu \(parts[0]): \(listed)\n".data(using: .utf8)!)
+                } else if step == "commits" {
+                    tree?.pressHistory()
+                } else if step.hasPrefix("commits:") {
+                    commitHistory?.debug(String(step.dropFirst(8)))
+                } else if step.hasPrefix("review:") {
+                    review?.debug(String(step.dropFirst(7)))
                 } else if step.hasPrefix("gotofile:") || step.hasPrefix("findinfiles:") {   // the search panel opened and this typed in it
                     let files = step.hasPrefix("gotofile:")
                     showProjectSearch(files ? .files : .text)
@@ -234,7 +261,8 @@ import AppKit
                 } else if step.hasPrefix("do:") {   // a key's command by name, as the input system sends it: "do:moveRight:"
                     editor.doCommand(by: NSSelectorFromString(String(step.dropFirst(3))))
                 } else if step.hasPrefix("type:") {
-                    editor.insertText(String(step.dropFirst(5)), replacementRange: NSRange())
+                    let target = root.review == nil ? editor : review?.diff
+                    target?.insertText(String(step.dropFirst(5)), replacementRange: NSRange())
                 } else if step.hasPrefix("findtype:") {   // typed into the find strip's field, which is open
                     find?.query = String(step.dropFirst(9))
                 } else if step == "checkdisk" {
@@ -268,7 +296,7 @@ import AppKit
                 } else if step.hasPrefix("tabhover:") {   // the pointer over that tab
                     find?.tabs.debugHover((Int(step.dropFirst(9)) ?? 1) - 1)
                 } else if step.hasPrefix("tab:") {
-                    show((Int(step.dropFirst(4)) ?? 1) - 1)
+                    selectTab((Int(step.dropFirst(4)) ?? 1) - 1)
                 } else if step.hasPrefix("toolbarclick:") {   // the mouse pressed on the toolbar button with that tooltip ("toolbarclick:Scopes"); its menu opens and stays
                     let tip = String(step.dropFirst(13))
                     @MainActor func find(_ v: NSView) -> NSView? {
@@ -300,20 +328,30 @@ import AppKit
                 } else if step == "scope" {   // Add to / Remove from Scopes, as the right click on the folder's name offers
                     toggleScope(nil)
                 } else if step.hasPrefix("scopepick:"), let n = Int(step.dropFirst(10)), let menu = find?.scopesMenu {   // the n-th scope in the menu
+                    menu.update()
                     let picks = menu.items.filter { $0.action == #selector(openScope(_:)) }
-                    if picks.indices.contains(n - 1) { openScope(picks[n - 1]) }
+                    if picks.indices.contains(n - 1), picks[n - 1].isEnabled {
+                        menu.performActionForItem(at: menu.index(of: picks[n - 1]))
+                    }
                 } else if step.hasPrefix("sidebarwidth:"), let w = Double(step.dropFirst(13)) {   // the divider dragged to that width
                     split?.splitView.setPosition(w, ofDividerAt: 0)
                 } else if step == "folderup" {
                     showEnclosingFolder(nil)
                 } else if step.hasPrefix("toolbarpress:") {   // "toolbarpress:render": that button's own press, without the mouse
+                    if step.dropFirst(13).hasPrefix("model") { find?.pressModel(String(step.dropFirst(18))); return }
                     if step.dropFirst(13).hasPrefix("picture") { find?.pressPicture(String(step.dropFirst(13))) }   // (the picture's three are one item)
                     (window.toolbar?.items.first { $0.itemIdentifier.rawValue == String(step.dropFirst(13)) } as? DiscItem)?.press()
                 } else if step.hasPrefix("cell:") {   // "cell:2:3:text": the table's row 2, column 3 becomes that
                     let p = step.dropFirst(5).split(separator: ":", maxSplits: 2).map(String.init)
                     if p.count == 3, let r = Int(p[0]), let c = Int(p[1]) { sheet?.set(row: r - 1, column: c - 1, to: p[2]) }
+                } else if step.hasPrefix("tableformat:") {
+                    let name = String(step.dropFirst(12))
+                    if let menu = find?.tableFormatItem.onMenu?(), let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == name }) {
+                        menu.performActionForItem(at: index)
+                    }
                 } else if step.hasPrefix("tablesort:") {   // a click on that column's header (0: the line numbers)
                     sheet?.sort(column: (Int(step.dropFirst(10)) ?? 1) - 1)
+                } else if step.hasPrefix("model:") { model?.debug(String(step.dropFirst(6)))
                 } else if step.hasPrefix("picture:") { picture?.debug(String(step.dropFirst(8)))   // "picture:in", "out", "actual", "fit", "chess", "grid", "zoom:800", "pan:40:0"
                 } else if step.hasPrefix("pageline:") { page?.canvas.debugScroll(toLine: (Int(step.dropFirst(9)) ?? 1) - 1)   // the page scrolled to what that line of the file became
                 } else if step.hasPrefix("pageselect:") {   // "pageselect:2:0:4:9": from row 2's first character to row 4's tenth; "pageselect:all"
@@ -381,11 +419,11 @@ import AppKit
             finishSearch(replace: env["MODEST_REPLACE"] == "all")
             }
             @MainActor func finishSearch(replace: Bool) {
-            if editor.searching || (env["MODEST_DUMP"] != nil && projectSearch.isSearchingText) {
+            if editor.searching || page?.canvas.searching == true || (env["MODEST_DUMP"] != nil && projectSearch.isSearchingText) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { finishSearch(replace: replace) }
                 return
             }
-            if replace { editor.replaceAll(with: "REPLACED"); finishSearch(replace: false); return }
+            if replace && page == nil { editor.replaceAll(with: "REPLACED"); finishSearch(replace: false); return }
             if env["MODEST_SETTINGS"] != nil {
                 showSettings(nil)
                 if let row = env["MODEST_SETTINGS_ROW"].flatMap({ Int($0) }) { SettingsWindowController.shared.selectRow(row) }
@@ -396,8 +434,21 @@ import AppKit
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
                     }
                     write(window.contentView?.superview, path + ".window.png")
+                    if let info = review?.infoContent { write(info.view.window?.contentView, path + ".commit.png") }
+                    if let panes = review?.split {
+                        for (side, view) in [("before", panes.left), ("after", panes.right)] {
+                            if let image = view.snapshot() {
+                                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".diff." + side + ".png"))
+                            }
+                        }
+                    } else if let image = review?.image?.snapshot() ?? review?.diff.snapshot() {
+                        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".diff.png"))
+                    }
                     if let image = page?.canvas.snapshot() {   // the page a Markdown file is shown as
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".page.png"))
+                    }
+                    if let image = model?.snapshot() {
+                        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".model.png"))
                     }
                     if let image = picture?.snapshot() {   // a picture file, as it is shown
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".picture.png"))
@@ -420,7 +471,7 @@ import AppKit
                     case .light(let code): languageName = code.rawValue + "-light"
                     case .code(let code): languageName = code.rawValue
                     }
-                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@page \(page?.summary ?? "off")\n@picture \(picture?.summary ?? "off")\(picture.map { "\n@info " + (find?.pictureInfoShown == true ? "shown " : "") + PictureInfo.summary(PictureInfo.read($0.url)) } ?? "")\n@render \(find?.renderItem.isHidden == false ? "button" : "no button")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
+                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@page \(page?.summary ?? "off")\n@model \(model?.summary ?? "off")\n@picture \(picture?.summary ?? "off")\(picture.map { "\n@info " + (find?.pictureInfoShown == true ? "shown " : "") + PictureInfo.summary(PictureInfo.read($0.url)) } ?? "")\n@render \(find?.renderItem.isHidden == false ? "button" : "no button")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
                     var menu = ""
                     for item in NSApp.mainMenu?.item(withTitle: String(localized: .menuFile))?.submenu?.items ?? [] where !item.isSeparatorItem {
                         let s = Shortcut.display(key: item.keyEquivalent, modifiers: item.keyEquivalentModifierMask)
@@ -442,6 +493,40 @@ import AppKit
                         menu += "@treeOptions " + button.menu.items.map { $0.isSeparatorItem ? "—" : ($0.state == .on ? "✓" : "") + $0.title }.joined(separator: " | ") + "\n"
                     }
                     if let tree { menu += "@treehead \(tree.headingText)\(tree.backTarget.map { "  back: " + $0.lastPathComponent } ?? "")\(tree.dimmedButtons.isEmpty ? "" : "  dimmed: " + tree.dimmedButtons)\n" }
+                    if let tree {
+                        menu += "@gitfilter \(tree.filterSummary)\n"
+                        menu += "@island \(tree.islandGeometry)\n"
+                        menu += "@reference \(tree.referenceText)\n"
+                        @MainActor func edges(_ view: NSView?) -> String {
+                            guard let view, !view.isHidden else { return "off" }
+                            let frame = view.convert(view.bounds, to: nil)
+                            return "\(frame.minY)…\(frame.maxY)"
+                        }
+                        let right: NSView? = root.review == nil ? root.status : review?.bottom
+                        menu += "@bars \(edges(tree.footerForSnapshot)) | \(edges(right))\n"
+                    }
+                    for line in commitHistory?.summary ?? [] { menu += "@commits \(line)\n" }
+                    if let review {
+                        if let panes = review.split {
+                            for (name, view) in [("before", panes.left), ("after", panes.right)] {
+                                menu += "@pane \(name) top \(view.place.top + 1) selected \(view.selectedText ?? "")\n"
+                                for line in view.buffer.lines.prefix(20) { menu += "@\(name) \(String(decoding: line, as: UTF16.self))\n" }
+                            }
+                        }
+                        if let find, find.pictureToolsVisible {
+                            menu += "@picturetools visible\n"
+                            if find.pictureInfoShown { menu += "@reviewinfo \(find.infoSummary)\n" }
+                        }
+                        if let bar = review.imageBar { menu += "@imagediff \(bar.summary)\n" }
+                        menu += "@commitnav \(review.navigationSummary)\n"
+                        menu += "@caption \(review.caption.stringValue)\n"
+                        for line in (review.caption.toolTip ?? "").components(separatedBy: "\n") { menu += "@captiontip \(line)\n" }
+                        if let info = review.infoContent {
+                            for line in info.text.string.components(separatedBy: "\n") { menu += "@commitinfo \(line)\n" }
+                        }
+                        for line in review.summary { menu += "@review \(line)\n" }
+                    }
+                    if let query = tree?.visibleSearch { menu += "@treesearch \(query)\n" }
                     for row in tree?.visibleRows ?? [] { menu += "@tree \(row)\n" }
                     if let tree, !tree.cutShortRows.isEmpty { menu += "@cutshort \(tree.cutShortRows.joined(separator: " | "))\n" }
                     if let tabs = find?.tabs, !tabs.tabs.isEmpty { menu += "@tabtips \(tabs.tipSummary)\n" }
@@ -476,12 +561,14 @@ import AppKit
         d.editor.onSuspend = { [weak d] in d?.committed = nil }
         d.editor.onCancel = { [weak self] in
             if self?.find?.isActive == true { self?.find?.close() }
+            else if self?.review != nil { self?.endReview() }
         }
         d.editor.onChange = { [weak self, weak d] in
             guard let self, let d else { return }
             if d.editor.isDirty { d.preview = false; self.idleSave.schedule() }   // an edited file keeps its tab
             if d === self.doc, self.sheet?.editor === d.editor { self.sheet?.changed() }
             if d === self.doc, self.page?.editor === d.editor { self.page?.changed() }
+            if d === self.doc, self.model != nil, d.refused == nil { self.showSheet() }
             if d === self.doc, self.sheet?.editor === d.editor || self.page?.editor === d.editor { _ = self.textIsShown() }
             if d === self.doc { self.window.isDocumentEdited = d.editor.isDirty; self.updateStatus() }   // (the lines counted there)
             // Every keystroke comes here; the tabs change only when the file turns dirty, clean or permanent.
@@ -526,32 +613,21 @@ import AppKit
     private func attachToolbar() {
         let find = FindToolbar(editor: editor)
         self.find = find
+        find.showPage(page?.canvas)
         find.scopesMenu.delegate = self
         refreshScopes()
-        find.tabs.onSelect = { [weak self] in self?.show($0) }
-        find.tabs.onClose = { [weak self] in self?.close(tab: $0) }
-        find.tabs.onCloseMany = { [weak self] which in   // the others, all of them, those to one side: until one refuses
-            guard let self else { return }
-            // All of them: an empty document takes their place first — closing the last tab would close the window.
-            if which.count >= self.docs.count {
-                let blank = Doc()
-                self.wire(blank)
-                self.docs.append(blank)
-            }
-            for d in which.filter(self.docs.indices.contains).map({ self.docs[$0] }) {
-                if let i = self.docs.firstIndex(where: { $0 === d }), !self.close(tab: i) { break }
-            }
-        }
+        find.tabs.onSelect = { [weak self] in self?.selectTab($0) }
+        find.tabs.onClose = { [weak self] in self?.closeTabs([$0]) }
+        find.tabs.onCloseMany = { [weak self] in self?.closeTabs($0) }
         find.tabs.onRename = { [weak self] in self?.rename(tab: $0, to: $1) }
-        find.tabs.onPin = { [weak self] in
-            guard let self, self.docs.indices.contains($0) else { return }
-            self.docs[$0].preview = false
-            self.show($0)
-        }
+        find.tabs.onPin = { [weak self] in self?.selectTab($0, pin: true) }
         find.outlineItem.target = self
         find.outlineItem.isHidden = editor.highlighter.language != .markdown
         find.renderItem.target = self
+        find.rendersModel = editor.rendersModel
         find.runItem.target = self
+        find.tableFormatItem.onMenu = { [weak self] in self?.sheet?.formatMenu() }
+        find.tableFormatItem.isHidden = sheet == nil
         find.addRowItem.target = self
         find.addRowItem.isHidden = sheet == nil
         showRunnable()
@@ -560,6 +636,7 @@ import AppKit
         let frame = window.frame, before = window.contentLayoutRect.height
         window.toolbarStyle = .unifiedCompact   // the lower of the two heights the system has for a bar that shares the title's row
         window.toolbar = find.toolbar
+        find.showModel(model)
         window.setFrame(frame, display: false)   // AppKit grows the window to keep the content size; keep the frame instead
         UserDefaults.standard.set(Double(max(0, before - window.contentLayoutRect.height)), forKey: "toolbarInset")
         root.topInset = 0
@@ -607,6 +684,7 @@ import AppKit
     @objc func searchInFolder(_ sender: Any?) { showProjectSearch(projectSearch.mode) }
 
     private func showProjectSearch(_ mode: ProjectSearch.Mode, text: String? = nil) {
+        endReview()
         guard let root = searchRoot else { NSSound.beep(); return }
         projectSearch.show(over: window, mode: mode, root: root, text: text)
     }
@@ -690,6 +768,10 @@ import AppKit
         }
     }
 
+    @objc func toggleSideBySide(_ sender: Any?) {
+        guard root.review != nil else { return }
+        review?.toggleSideBySide()
+    }
     @objc func toggleSoftWrap(_ sender: Any?) { Settings.softWrap.toggle() }
     @objc func toggleLineNumbers(_ sender: Any?) { Settings.lineNumbers.toggle() }
     @objc func toggleInvisibles(_ sender: Any?) { Settings.showInvisibles.toggle() }
@@ -777,11 +859,20 @@ import AppKit
     }
     private var ran: String?
 
-    @objc func toggleRenderMarkdown(_ sender: Any?) { Settings.renderMarkdown.toggle(); find?.showRendering(); showSheet() }
+    @objc func toggleRenderMarkdown(_ sender: Any?) {
+        sheet?.endEditing(commit: true)
+        let position = sheet?.sourcePosition
+        Settings.renderMarkdown.toggle()
+        find?.showRendering()
+        showSheet()
+        if let position, sheet == nil { editor.jump(to: position) }
+        else { sheet?.follow(editor.caret, reveal: true) }
+    }
 
     /// The table a CSV or TSV file is shown as while "rendered" is on, in the editor's place.
-    private var sheet: Sheet?
+    private var sheet: Sheet? { willSet { sheet?.remember() } }
     private var page: Page?   // a Markdown file shown as a page
+    private var model: ModelCanvas?
     private var picture: PictureCanvas?   // a picture file shown as the picture: in the notice's place, or — an SVG's — in the table's
     /// The text the table or the page was last read from: a buffer, and how many times it had been changed.
     /// `showSheet` comes with every change of the title — reading the text again each time made scrolling stutter.
@@ -796,8 +887,23 @@ import AppKit
 
     /// What stands in the editor's place while "rendering" is on: a CSV or TSV file's table, a Markdown file's page.
     private func showSheet() {
-        defer { find?.addRowItem.isHidden = sheet == nil }
-        let shows = Settings.renderMarkdown && refused == nil && loading == nil
+        defer {
+            if root.review == nil { find?.showPage(page?.canvas) }
+            find?.addRowItem.isHidden = sheet == nil
+            find?.tableFormatItem.isHidden = sheet == nil
+        }
+        let render = Settings.renderMarkdown && refused == nil
+        // The importer reads the file independently of the editor's staged text load.
+        if render, editor.rendersModel, let file = url, !doc.vacant {
+            sheet = nil; page = nil
+            let unchanged = textIsShown()
+            if let model, model.url == file, root.table === model, unchanged { return }
+            if picture != nil { picture = nil; find?.showPicture(nil) }
+            root.table = showModel(file, draft: editor.isDirty ? editor.buffer.lines : nil)
+            return
+        }
+        if model != nil, !doc.refusedModel { model = nil; find?.showModel(nil) }
+        let shows = render && loading == nil
         if shows, editor.rendersPicture, let file = url, !doc.vacant {   // an SVG: the picture it draws, read from the file as saved
             sheet = nil; page = nil
             if let picture, picture.url == file, root.table === picture { return }
@@ -805,10 +911,18 @@ import AppKit
             return
         }
         if picture != nil, refused == nil { picture = nil; find?.showPicture(nil) }
-        if shows, let separator = editor.separator {
+        if shows, let format = editor.sheetFormat {
             page = nil
-            if let sheet, sheet.editor === editor, sheet.separator == separator { if !textIsShown() { sheet.changed() }; return }
-            let made = Sheet(editor: editor, separator: separator)
+            if let sheet, sheet.editor === editor, sheet.showsCurrentBuffer, sheet.format == format { if !textIsShown() { sheet.changed() }; return }
+            let prepared = editor.preparedSheet
+            editor.preparedSheet = nil
+            let made = Sheet(editor: editor, separator: format.separator, prepared: prepared?.format == format && editor.buffer.edits == 0 ? prepared : nil)
+            made.onFormat = { [weak self] position in
+                guard let self else { return }
+                editor.detectTableFormat(for: doc.shown, force: true)
+                updateTitle()
+                if let position { sheet?.follow(position, reveal: true) }
+            }
             made.onCursor = { [weak self] in self?.updateStatus() }
             sheet = made
             _ = textIsShown()
@@ -866,12 +980,14 @@ import AppKit
 
     /// Shows a folder as a tree in the sidebar. The sidebar and its split view are built on first use.
     private func openFolder(_ u: URL) {
+        endReview()
         let u = u.standardizedFileURL   // "samples/.." names its parent, not ".."
         if tree == nil {
             let tree = FileTreeController()
             tree.onOpen = { [weak self] file in self?.open(file, preview: true) ?? false }
             tree.onPin = { [weak self] file in self?.open(file) ?? false }
-            tree.onRoot = { [weak self] folder in self?.openFolder(folder) }
+            tree.onHistory = { [weak self] in self?.showCommits() }
+            tree.onRoot = { [weak self] folder in self?.openTreeFolder(folder) }
             tree.onRename = { [weak self] old, new in self?.renamed(old, to: new) }
             tree.onDelete = { [weak self] gone in self?.deleted(gone) }
             tree.onBrowse = { [weak self, weak tree] file in
@@ -912,6 +1028,8 @@ import AppKit
             self.tree = tree
         }
         folder = u
+        gitRoot = nil
+        branch = nil
         leftBelow = []   // another folder altogether, unless the ↑ or its way back says otherwise after this
         refreshScopes()
         let resolved = u.resolvingSymlinksInPath().standardizedFileURL.path
@@ -940,13 +1058,93 @@ import AppKit
     }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
+    // MARK: Commit review
+
+    private func showCommits() {
+        guard let gitRoot, let branch, let folder, commitHistory == nil else { return }
+        let picker = CommitHistory(root: gitRoot, branch: branch) { [weak self] commits, tip in
+            guard let self, self.folder == folder, self.gitRoot == gitRoot, !commits.isEmpty else { return }
+            self.startReview(commits, tip: tip, in: gitRoot)
+        }
+        picker.onClose = { [weak self] in self?.commitHistory = nil }
+        commitHistory = picker
+        picker.show(over: window)
+    }
+
+    private func startReview(_ commits: [Git.Commit], tip: String, in repository: URL) {
+        guard let tree else { return }
+        let mode = CommitReview(root: repository, commits: commits, tree: tree)
+        mode.onNavigate = { [weak self] commit in
+            guard let self, self.gitRoot == repository else { return }
+            self.startReview([commit], tip: tip, in: repository)
+        }
+        mode.onDone = { [weak self] in self?.endReview() }
+        mode.diff.onCancel = { [weak self] in
+            if self?.find?.isActive == true { self?.find?.close() } else { self?.endReview() }
+        }
+        mode.onSelect = { [weak self] in self?.showDiff() }
+        mode.onImageChange = { [weak self, weak mode] in
+            guard let self, let mode, root.review === mode.body else { return }
+            find?.showReviewPicture(mode.image)
+        }
+        mode.onTabsChanged = { [weak self] in self?.updateTabs() }
+        review = mode
+        showDiff()
+        mode.start(tip: tip)
+    }
+
+    private func showDiff() {
+        guard let review else { return }
+        if root.review !== review.body {
+            if find?.isActive == true { find?.close() }
+            if root.review == nil { beforeReview = window.firstResponder }
+            root.review = review.body
+            find?.showPage(nil)
+            find?.editor = review.diff
+            find?.showingDiff = true
+            find?.showReviewPicture(review.image)
+            window.representedURL = nil
+            window.isDocumentEdited = false
+        }
+        window.title = review.current?.name ?? String(localized: .gitCommitReview)
+        updateTabs()
+    }
+
+    private func hideDiff() {
+        guard root.review != nil else { return }
+        if find?.isActive == true { find?.close() }
+        root.review = nil
+        find?.editor = editor
+        find?.showingDiff = false
+        find?.showReviewPicture(nil)
+        find?.showPage(page?.canvas)
+        tree?.deselectReviewFile()
+    }
+
+    private func endReview() {
+        commitHistory?.close()
+        guard review != nil else { return }
+        let wasShowingDiff = root.review != nil
+        hideDiff()
+        tree?.showReview(nil)
+        review = nil
+        updateTitle()
+        if wasShowingDiff { window.makeFirstResponder(beforeReview ?? editor) }
+        beforeReview = nil
+    }
+
     // MARK: The folder tree's buttons
+
+    private func openTreeFolder(_ url: URL) {
+        openFolder(url)
+        tree?.focus()
+    }
 
     /// The tree moves one level up: the folder that holds the one shown.
     @objc func showEnclosingFolder(_ sender: Any?) {
         guard let folder, folder.path != "/" else { NSSound.beep(); return }
         let below = leftBelow + [folder]
-        openFolder(folder.deletingLastPathComponent())
+        openTreeFolder(folder.deletingLastPathComponent())
         leftBelow = below
     }
 
@@ -974,7 +1172,7 @@ import AppKit
     @objc func showFolderBack(_ sender: Any?) {
         guard let last = leftBelow.last else { return }
         let below = Array(leftBelow.dropLast())
-        openFolder(last)
+        openTreeFolder(last)
         leftBelow = below
     }
     @objc func toggleTreeGitMarks(_ sender: Any?) { Settings.treeGitMarks.toggle() }
@@ -1037,7 +1235,10 @@ import AppKit
 
     /// What stands in the editor's place: why a file is not shown, or that no file is open — or nothing, the editor itself.
     private func showNotice() {
-        if let file = doc.refused, doc.refusedPicture {   // not text, but a picture: it is shown
+        if let file = doc.refused, doc.refusedModel {
+            if picture != nil { picture = nil; find?.showPicture(nil) }
+            if (root.notice as? ModelCanvas)?.url != file { root.notice = showModel(file) }
+        } else if let file = doc.refused, doc.refusedPicture {   // not text, but a picture: it is shown
             if (root.notice as? PictureCanvas)?.url != file { root.notice = showPicture(file) }
         } else if let file = doc.refused {
             if picture != nil, root.notice === picture { picture = nil; find?.showPicture(nil) }
@@ -1059,6 +1260,24 @@ import AppKit
             root.notice = nil
         }
         if doc.refused == nil, let picture, root.table !== picture { self.picture = nil; find?.showPicture(nil) }
+    }
+
+    private func showModel(_ file: URL, draft: TextLines? = nil) -> ModelCanvas {
+        let made = ModelCanvas(url: file, draft: draft)
+        made.onChange = { [weak self, weak made] in
+            guard let self, let made, model === made else { return }
+            find?.showModel(made)
+            updateStatus()
+        }
+        model = made
+        editor.focusProxy = made
+        find?.showModel(made)
+        DispatchQueue.main.async { [weak self, weak made] in
+            guard let self, let made, let window = made.window, self.model === made else { return }
+            let holder = window.firstResponder
+            if holder == nil || holder === window || holder === self.editor { window.makeFirstResponder(made) }
+        }
+        return made
     }
 
     /// A picture's view, with the toolbar's buttons and the status bar following it. A file that cannot be read as
@@ -1094,6 +1313,7 @@ import AppKit
         guard file != nil || refused != nil else { return }
         refused = file
         doc.refusedReason = reason
+        doc.refusedModel = file.map { ModelFile.handles($0) && reason == String(localized: .fileNotText) } ?? false
         doc.refusedPicture = file.map { PictureCanvas.handles($0) && reason == String(localized: .fileNotText) } ?? false
         showNotice()
         tree?.select(file ?? url)
@@ -1113,9 +1333,11 @@ import AppKit
         let request = d.loadRequest, prefer = d.encoding   // (what the start looked like; the whole may say otherwise)
         let language = d.editor.highlighter.language
         let index = DocumentFile.shouldIndex(bytes: data.count, language: language)
+        let render = Settings.renderMarkdown
         DispatchQueue.global(qos: .userInitiated).async { [weak self, weak d] in
             let decoded = TextBuffer.decode(data, as: forced, prefer: prefer, index: index)
                 ?? DecodedText(buffer: TextBuffer(data: data), encoding: prefer, exact: false)
+            let table = render ? Delimited.separator(for: file, lines: decoded.buffer.lines).map { Delimited.Records(decoded.buffer.lines, Delimited($0)) } : nil
             DispatchQueue.main.async { [weak self, weak d] in
                 let whole = decoded.buffer
                 guard let self, let d, request == d.loadRequest, d.url == file else { return }   // another file was opened meanwhile
@@ -1123,10 +1345,13 @@ import AppKit
                 Trace.mark("whole file read, \(whole.lines.count) lines, indexed \(whole.lines.indexed)")
                 d.encoding = decoded.encoding
                 d.editor.finishLoading(whole, language: Language(url: file, lines: whole.lines, bytes: data.count))
+                d.editor.preparedSheet = table
                 d.editor.readOnly = !decoded.exact
                 d.loading = nil
                 if untouched { comeBack(to: file, in: d) }
                 guard d === doc else { d.editor.suspendIfDetached(); return }
+                // Replacing the partial text buffer does not invalidate the same file's preview.
+                if model?.url == file, root.table === model { _ = textIsShown() }
                 updateTitle()
                 checkDisk()
                 askGit(whole: false)
@@ -1242,8 +1467,7 @@ import AppKit
             let folderRoot = folder.flatMap { Git.root(of: $0) }
             let head = compare ? file.flatMap { f in fileRoot.flatMap { Git.head(of: f, root: $0) } } : nil
             let lines = head != known ? head.flatMap { TextBuffer.decode($0, as: encoding)?.buffer.lines } : nil   // HEAD holds the same bytes
-            // The branch is the open folder's — it stands under that folder's path — and none when the folder is
-            // in no repository, whatever the file on screen is in. A file opened on its own speaks for itself.
+            // With a folder open, only its repository determines the branch shown in the sidebar.
             let top = folder != nil ? folderRoot : fileRoot, everything = stale || top != last
             let status = everything ? folderRoot.flatMap { Git.status(root: $0) } : nil
             let branch = everything ? top.flatMap { Git.branch(root: $0) } : nil
@@ -1256,7 +1480,7 @@ import AppKit
                 guard everything else { return }
                 gitStale = false
                 gitRoot = top
-                tree?.status = status
+                tree?.workingStatus = status
                 if self.branch != branch { self.branch = branch; updateTitle() }
             }
         }
@@ -1296,6 +1520,10 @@ import AppKit
     /// What the status bar says about the tab on screen. Comes on every caret move: only cheap things here.
     private func updateStatus() {
         guard let bar = root.status else { return }
+        if let model, model.window != nil {
+            bar.show(total: model.sizeStatus, position: model.zoomStatus, encoding: "", warning: nil)
+            return
+        }
         if let picture, picture.window != nil {
             bar.show(total: picture.sizeStatus, position: picture.zoomStatus, encoding: "", warning: nil)
             return
@@ -1303,7 +1531,7 @@ import AppKit
         let shown = !doc.vacant && refused == nil
         let total = sheet.map { String(localized: .statusRows($0.order.count)) + ", " + String(localized: .statusColumns($0.columns)) }
             ?? String(localized: .statusLines(editor.buffer.lines.count))
-        bar.show(total: shown ? total : "", position: shown ? sheet?.positionStatus ?? editor.positionStatus : "", encoding: shown ? doc.encoding.name : "", warning: shown ? readOnlyNote : nil)
+        bar.show(total: shown ? total : "", position: shown ? sheet?.positionStatus ?? editor.positionStatus : "", encoding: shown ? doc.encoding.name : "", warning: shown ? readOnlyNote ?? sheet?.warning : nil)
     }
 
     /// A click on the encoding in the status bar: the File menu's Reopen and Convert, over the click.
@@ -1333,14 +1561,17 @@ import AppKit
     private var offersRendering: Bool { refused == nil && editor.hasRendering }
 
     private func updateTitle() {
-        showNotice()
         tree?.branch = branch
+        guard root.review == nil else { updateTabs(); return }
+        showNotice()
         window.title = doc.vacant ? folder?.lastPathComponent ?? "Modest" : doc.title
         find?.outlineItem.isHidden = editor.highlighter.language != .markdown
-        editor.separator = Delimited.separator(for: doc.shown, first: editor.buffer.lines.isEmpty ? [] : editor.buffer.lines[0])
+        editor.detectTableFormat(for: doc.shown)
+        editor.rendersModel = refused == nil && url.map { ModelFile.handles($0) && $0.pathExtension.lowercased() != "abc" } == true
+        find?.rendersModel = editor.rendersModel
         editor.rendersPicture = refused == nil && url?.pathExtension.lowercased() == "svg"
         showSheet()
-        find?.rendersTable = editor.separator != nil
+        find?.rendersTable = editor.sheetFormat != nil
         find?.renderItem.isHidden = !offersRendering
         showRunnable()
         find?.showErrors(refused == nil ? editor.errorStatus : nil)   // the errors have a button of their own, and their list under it
@@ -1366,12 +1597,18 @@ import AppKit
             counts[title, default: 0] += 1
             return title
         }
-        let fresh: [TabStrip.Tab] = docs.count == 1 && doc.vacant ? [] : zip(docs, titles).map { d, title in
+        var fresh: [TabStrip.Tab] = documentTabCount == 0 ? [] : zip(docs, titles).map { d, title in
             TabStrip.Tab(title: title, detail: counts[title, default: 0] > 1 ? d.shown?.deletingLastPathComponent().lastPathComponent : nil,
                          path: d.shown?.path, dirty: unsaved(d), preview: d.preview, outside: isOutside(d))
         }
+        if let review { fresh += review.tabs }
         if fresh != tabs.tabs { tabs.tabs = fresh }
-        if tabs.selected != current { tabs.selected = current }
+        let selected = activeTab
+        if tabs.selected != selected { tabs.selected = selected }
+        if root.review != nil {
+            if tabs.status != nil { tabs.status = nil }
+            return
+        }
         let font = NSFont.systemFont(ofSize: 11.5)
         let status = NSMutableAttributedString()
         func say(_ text: String, _ color: NSColor) {
@@ -1404,14 +1641,48 @@ import AppKit
 
     // MARK: Tabs
 
+    /// Historical tabs follow document tabs. They never enter the saved session or document undo history.
+    private var documentTabCount: Int { docs.count == 1 && doc.vacant ? 0 : docs.count }
+    private var tabCount: Int { find?.tabs.tabs.count ?? documentTabCount }
+    private var activeTab: Int {
+        guard root.review != nil else { return current }
+        return review?.selectedTab.map { documentTabCount + $0 } ?? -1
+    }
+
+    private func selectTab(_ index: Int, pin: Bool = false) {
+        guard index >= 0 else { return }
+        if index >= documentTabCount {
+            review?.showTab(index - documentTabCount, pin: pin)
+        } else {
+            if pin { docs[index].preview = false }
+            show(index)
+        }
+    }
+
+    private func closeTabs(_ indices: [Int]) {
+        let count = documentTabCount
+        let documents = indices.filter { $0 >= 0 && $0 < count }.map { docs[$0] }
+        let revisions = indices.filter { $0 >= count }.map { $0 - count }
+        let wasShowingDiff = root.review != nil
+        for d in documents {
+            if let i = docs.firstIndex(where: { $0 === d }), !close(tab: i) { return }
+        }
+        review?.closeTabs(revisions)
+        if wasShowingDiff || documentTabCount == 0, root.review == nil, let review, let index = review.selectedTab {
+            review.showTab(index)
+        }
+    }
+
     /// Puts the tab on screen: its editor into the window, its file's name where names are shown.
     /// `leaving`: the tab shown until now is still there, and its place in the file is written down.
     private func show(_ index: Int, leaving: Bool = true) {
         guard docs.indices.contains(index) else { return }
         if leaving, docs.indices.contains(current), index != current { history.note(here) }
         if leaving, docs.indices.contains(current), docs[current].editor === root.editor { remember() }
-        if find?.isActive == true { find?.close() }
+        // Closing tabs can invalidate the old index. Restoring the toolbar in hideDiff reads doc.
         current = index
+        hideDiff()
+        if find?.isActive == true { find?.close() }
         let d = doc
         root.editor = d.editor
         find?.editor = d.editor
@@ -1456,25 +1727,36 @@ import AppKit
         let shown = doc
         if d === shown { remember() }
         docs.remove(at: index)
+        if root.review != nil, d !== shown {
+            // The document behind the diff is still there. Keep the review and its focus in place.
+            if index < current { current -= 1 }
+            updateTabs()
+            return true
+        }
         // A file from outside goes back to the tab it was opened from; any other tab to its neighbour.
         let back = d === shown ? d.cameFrom.flatMap { c in docs.firstIndex { $0 === c } } : nil
         show(back ?? (d === shown ? min(index, docs.count - 1) : docs.firstIndex { $0 === shown } ?? 0), leaving: false)
         return true
     }
 
-    @objc func closeTab(_ sender: Any?) { close(tab: current) }
-    @objc func selectTab1(_ sender: Any?) { if docs.count >= 1 { show(0) } }
-    @objc func selectTab2(_ sender: Any?) { if docs.count >= 2 { show(1) } }
-    @objc func selectTab3(_ sender: Any?) { if docs.count >= 3 { show(2) } }
-    @objc func selectTab4(_ sender: Any?) { if docs.count >= 4 { show(3) } }
-    @objc func selectTab5(_ sender: Any?) { if docs.count >= 5 { show(4) } }
-    @objc func selectTab6(_ sender: Any?) { if docs.count >= 6 { show(5) } }
-    @objc func selectTab7(_ sender: Any?) { if docs.count >= 7 { show(6) } }
-    @objc func selectTab8(_ sender: Any?) { if docs.count >= 8 { show(7) } }
-    @objc func selectTab9(_ sender: Any?) { if docs.count >= 9 { show(8) } }
-    @objc func selectLastTab(_ sender: Any?) { if docs.count > 1 { show(docs.count - 1) } }
-    @objc func nextTab(_ sender: Any?) { if docs.count > 1 { show((current + 1) % docs.count) } }
-    @objc func previousTab(_ sender: Any?) { if docs.count > 1 { show((current + docs.count - 1) % docs.count) } }
+    @objc func closeTab(_ sender: Any?) {
+        if root.review != nil {
+            if let index = review?.selectedTab { review?.closeTabs([index]) } else { endReview() }
+        } else if review != nil { closeTabs([current]) }
+        else { close(tab: current) }
+    }
+    @objc func selectTab1(_ sender: Any?) { selectTab(0) }
+    @objc func selectTab2(_ sender: Any?) { selectTab(1) }
+    @objc func selectTab3(_ sender: Any?) { selectTab(2) }
+    @objc func selectTab4(_ sender: Any?) { selectTab(3) }
+    @objc func selectTab5(_ sender: Any?) { selectTab(4) }
+    @objc func selectTab6(_ sender: Any?) { selectTab(5) }
+    @objc func selectTab7(_ sender: Any?) { selectTab(6) }
+    @objc func selectTab8(_ sender: Any?) { selectTab(7) }
+    @objc func selectTab9(_ sender: Any?) { selectTab(8) }
+    @objc func selectLastTab(_ sender: Any?) { if tabCount > 1 { selectTab(tabCount - 1) } }
+    @objc func nextTab(_ sender: Any?) { if tabCount > 1 { selectTab((activeTab + 1) % tabCount) } }
+    @objc func previousTab(_ sender: Any?) { if tabCount > 1 { selectTab((activeTab + tabCount - 1) % tabCount) } }
 
     private func confirmDiscardAll() -> Bool {
         for d in docs where d.editor.isDirty {
@@ -1514,6 +1796,7 @@ import AppKit
     /// Opens a file in the editor, or a folder in the sidebar. False when nothing was opened.
     @discardableResult
     private func open(_ u: URL, preview: Bool = false) -> Bool {
+        endReview()
         let u = u.standardizedFileURL
         if isDirectory(u) { openFolder(u); return true }
         Trace.mark("open \(u.lastPathComponent)")
@@ -1524,6 +1807,10 @@ import AppKit
             return true
         }
         do {
+            if ModelFile.binary(u) {
+                refuse(u, because: String(localized: .fileNotText))
+                return true
+            }
             let data = try DocumentFile.read(u)
             guard FileEncoding.isText(data) else {   // zero bytes early on, and not UTF-16/32: not text
                 refuse(u, because: String(localized: .fileNotText))
@@ -1586,6 +1873,7 @@ import AppKit
     @objc func navigateForward(_ sender: Any?) { travel(back: false) }
 
     private func travel(back: Bool) {
+        endReview()
         history.travel(back: back, from: here) { place in
             if let file = place.url {
                 guard FileManager.default.fileExists(atPath: file.path) else { return .missing }
@@ -1801,7 +2089,8 @@ import AppKit
     }
 
     @objc func openScope(_ sender: NSMenuItem) {
-        if let u = sender.representedObject as? URL, u.path != folder?.path { open(u) }
+        guard let u = sender.representedObject as? URL else { return }
+        if u.path != folder?.path || review != nil || commitHistory != nil { open(u) }
     }
 
     @objc func clearRecent(_ sender: Any?) {
@@ -1814,7 +2103,28 @@ import AppKit
 
     /// Commands that need a file on disk are greyed out for an untitled document.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleSideBySide(_:)) {
+            let enabled = root.review != nil && review?.canSplit == true
+            item.state = enabled && review?.sideBySide == true ? .on : .off
+            return enabled
+        }
+        if root.review != nil {
+            switch item.action {
+            case #selector(find(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)),
+                 #selector(toggleWords(_:)), #selector(toggleRegex(_:)), #selector(toggleMatchCase(_:)): return review?.image == nil
+            case #selector(openScope(_:)), #selector(toggleScope(_:)),
+                 #selector(toggleProjectFiles(_:)), #selector(toggleTreeGitMarks(_:)), #selector(toggleTreeCompactFolders(_:)),
+                 #selector(showTreeDetail(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)), #selector(selectLastTab(_:)): break
+            case #selector(selectTab1(_:)), #selector(selectTab2(_:)), #selector(selectTab3(_:)),
+                 #selector(selectTab4(_:)), #selector(selectTab5(_:)), #selector(selectTab6(_:)),
+                 #selector(selectTab7(_:)), #selector(selectTab8(_:)), #selector(selectTab9(_:)),
+                 #selector(closeTab(_:)), #selector(openDocument(_:)), #selector(openRecent(_:)),
+                 #selector(showSettings(_:)), #selector(showAbout(_:)): return true
+            default: return false
+            }
+        }
         switch item.action {
+        case #selector(replace(_:)): return page == nil
         case #selector(revertDocument(_:)): return url != nil && refused == nil
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)): return refused == nil && loading == nil && !doc.vacant
         case #selector(revealInFinder(_:)): return (refused ?? url) != nil
@@ -1825,7 +2135,7 @@ import AppKit
             item.title = folder.map { State.shared.scopes?.contains($0.path) == true } == true ? String(localized: .menuRemoveFromScopes) : String(localized: .menuAddToScopes)
             return folder != nil
         case #selector(toggleProjectFiles(_:)): return split != nil
-        case #selector(nextTab(_:)), #selector(previousTab(_:)), #selector(selectLastTab(_:)): return docs.count > 1
+        case #selector(nextTab(_:)), #selector(previousTab(_:)), #selector(selectLastTab(_:)): return tabCount > 1
         case #selector(toggleSoftWrap(_:)): item.state = Settings.softWrap ? .on : .off; return true
         case #selector(toggleLineNumbers(_:)): item.state = Settings.lineNumbers ? .on : .off; return true
         case #selector(toggleInvisibles(_:)): item.state = Settings.showInvisibles ? .on : .off; return true

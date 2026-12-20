@@ -120,6 +120,8 @@ final class KeymapTests: XCTestCase {
         XCTAssertEqual(Shortcut("alt+f5")?.spec, "alt+f5")
         XCTAssertEqual(Shortcut("ctrl+f5")?.display, "⌃F5")
         XCTAssertEqual(Shortcut("shift+f12")?.display, "⇧F12")
+        XCTAssertEqual(Shortcut("cmd+-")?.display, "⌘−")
+        XCTAssertEqual(Shortcut("cmd+-")?.spec, "cmd+-")
     }
 
     func testSelectingATabByNumberHasNoShortcutAsInIdea() {

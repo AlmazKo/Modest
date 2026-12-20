@@ -11,6 +11,7 @@ enum Language: Equatable {
         let size = bytes ?? lines.byteCount ?? 0
         let ext = url?.pathExtension.lowercased() ?? ""
         let largeFile = size >= DocumentFile.plainSize
+        if ext == "csv" || ext == "tsv" || ext == "tab" { self = .plain; return }
         if ext == "md" || ext == "markdown" || ext == "mdx" {
             self = largeFile ? .plain : .markdown
             return

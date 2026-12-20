@@ -37,31 +37,15 @@ enum MarkdownOutline {
     }
 }
 
-private final class OutlineTable: NSOutlineView {
-    var onReturn: (() -> Void)?
-
-    override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == "\r" { onReturn?() } else { super.keyDown(with: event) }
-    }
-}
-
 /// The popover behind the toolbar's outline button: the file's headings as a tree; a click (or Return) jumps there.
 final class OutlineController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     var onPick: ((Int) -> Void)?
     private var roots = [OutlineNode]()
-    private let outline = OutlineTable()
+    private let outline = TreeOutlineView()
 
     override func loadView() {
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("title"))
-        column.width = 300   // the default is narrow enough to truncate every title
-        column.resizingMask = .autoresizingMask
-        outline.addTableColumn(column)
-        outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        outline.outlineTableColumn = outline.tableColumns[0]
-        outline.headerView = nil
-        outline.style = .inset
+        outline.configure(column: "title", style: .inset, width: 300)
         outline.rowHeight = 24
-        outline.indentationPerLevel = 14
         outline.backgroundColor = .clear
         outline.dataSource = self
         outline.delegate = self

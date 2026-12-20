@@ -29,7 +29,7 @@ import Metal
         canvas.show(blocks)
     }
 
-    /// The editor's caret went to a line — the outline, Find: the page shows what that line became.
+    /// The editor's caret went to a line — the outline, Go to Line: the page shows what that line became.
     func reveal(line: Int) { canvas.reveal(line: line) }
 
     func focus() { canvas.window?.makeFirstResponder(canvas) }
@@ -42,7 +42,7 @@ import Metal
 /// page's top — and then only what is in sight is drawn. Prose is in the system's font, code in the editor's; where
 /// a line breaks and where its glyphs stand is CoreText's typesetting, the glyphs are bitmaps in `ProseAtlas`, and a
 /// picture is drawn where an atlas keeps its emoji.
-@MainActor final class PageCanvas: MetalCanvas {
+@MainActor final class PageCanvas: MetalCanvas, FindTarget {
     weak var owner: Page?
     /// Where the file is: a picture's or a link's path is from here.
     var folder: URL?
@@ -191,14 +191,18 @@ import Metal
     func show(_ blocks: [MarkdownBlock]) {
         self.blocks = blocks
         located.removeAll()
+        let query = searcher?.query
+        if query != nil { setSearch(nil) }
+        anchor = nil; head = nil
         compose()
+        if let query { setSearch(query) }
         redraw()
     }
 
     // MARK: Layout
 
     private func compose() {
-        let before = rows.count
+        let before = rows.count, selected = currentMatch
         marks.removeAll(keepingCapacity: true); spans.removeAll(keepingCapacity: true); attrs = [Attr(color: theme.fg)]; rows.removeAll(keepingCapacity: true); tallestRow = 0
         grounds.removeAll(); pictures.removeAll(); spots.removeAll(); links.removeAll(); anchors.removeAll(); slugs.removeAll(); inlinePictures.removeAll()
         laidOutW = viewW
@@ -214,6 +218,14 @@ import Metal
         // As they are read: down the page, and a table's row cell after cell, each cell's wrapped lines together.
         rows.sort { $0.reads != $1.reads ? $0.reads < $1.reads : $0.cell != $1.cell ? $0.cell < $1.cell : $0.y != $1.y ? $0.y < $1.y : $0.x < $1.x }
         if rows.count != had { anchor = nil; head = nil }      // (the same rows set again — code coloured anew — keep what is selected)
+        if searcher?.isValid == true {
+            indexRows()
+            mapMatches()
+            if let selected, hits.indices.contains(selected) {
+                anchor = hits[selected].lowerBound
+                head = hits[selected].upperBound
+            }
+        }
         clampScroll()
     }
 
@@ -684,15 +696,9 @@ import Metal
             if rows[mid].y < top - slack { first = mid + 1 } else { hi = mid }
         }
         var glyphs = [Instance]()
-        var n = first
+        var n = first, hit = firstHit(endingAfter: Place(row: first, index: -1))
         while n < rows.count, rows[n].y < bottom + tallestRow {
             let r = rows[n], base = r.y - top + r.baseline
-            if let chosen, !r.quiet, n >= chosen.lowerBound.row, n <= chosen.upperBound.row {
-                let from = n == chosen.lowerBound.row ? offset(r, chosen.lowerBound.index) : 0
-                let to = n == chosen.upperBound.row ? offset(r, chosen.upperBound.index) : max(width(of: r.line), Int(r.size / 3))   // (an empty line chosen through still shows)
-                if to > from { inst.append(Instance(x: Float(r.x + from), y: Float(r.y - top), w: Float(to - from), h: Float(r.h), u: -1, v: 0, color: theme.selection)) }
-            }
-            n += 1
             for span in spans[r.spans] {
                 let a = attrs[Int(span.attr)], thick = max(1, Int((r.size / 14).rounded()))
                 if a.code {   // code in a line: a ground no taller than its letters, so two lines of it do not run together
@@ -702,6 +708,20 @@ import Metal
                 if a.link >= 0, a.picture < 0, a.rise == 0 { glyphs.append(Instance(x: Float(r.x + span.x), y: Float(base + max(2, Int(r.size * 0.12))), w: Float(span.w), h: Float(thick), u: -1, v: 0, color: a.color)) }
                 if a.strike { glyphs.append(Instance(x: Float(r.x + span.x), y: Float(base - Int(r.size * 0.28)), w: Float(span.w), h: Float(thick), u: -1, v: 0, color: a.color)) }
             }
+            while hit < hits.count, hits[hit].lowerBound.row <= n {
+                let range = hits[hit]
+                let from = range.lowerBound.row == n ? offset(r, range.lowerBound.index) : 0
+                let to = range.upperBound.row == n ? offset(r, range.upperBound.index) : width(of: r.line)
+                rect(r.x + from, r.y, to - from, r.h, theme.searchMatch)
+                if range.upperBound.row > n { break }
+                hit += 1
+            }
+            if let chosen, !r.quiet, n >= chosen.lowerBound.row, n <= chosen.upperBound.row {
+                let from = n == chosen.lowerBound.row ? offset(r, chosen.lowerBound.index) : 0
+                let to = n == chosen.upperBound.row ? offset(r, chosen.upperBound.index) : max(width(of: r.line), Int(r.size / 3))   // (an empty line chosen through still shows)
+                if to > from { inst.append(Instance(x: Float(r.x + from), y: Float(r.y - top), w: Float(to - from), h: Float(r.h), u: -1, v: 0, color: theme.selection)) }
+            }
+            n += 1
             for mark in marks[r.marks] {
                 guard let slot = prose.slot(font: mark.font, glyph: mark.glyph) else { continue }
                 glyphs.append(Instance(x: (Float(r.x) + mark.x).rounded() + slot.dx, y: Float(base - attrs[Int(mark.attr)].rise) + slot.dy, w: slot.w, h: slot.h, u: slot.u, v: slot.v,
@@ -725,6 +745,128 @@ import Metal
             inst.append(contentsOf: fill)
             batches.append(GPU.Batch(count: fill.count, atlas: atlas.texture, pictures: atlas.pictures))
         }
+    }
+
+    // MARK: Find in the rendered page
+
+    /// A paragraph, table cell or line of code has one string across all of its wrapped rows.
+    /// Keep a position map only for strings with extra space around code or an inline picture.
+    private struct SearchIndex: Sendable {
+        let lines: TextLines
+        var positions = [Int: [Int]]()
+
+        init(_ strings: [String]) {
+            var text = [[UInt16]]()
+            for string in strings {
+                let units = Array(string.utf16)
+                if units.contains(0x2009) || units.contains(0xFFFC) {
+                    let kept = units.indices.filter { units[$0] != 0x2009 && units[$0] != 0xFFFC }
+                    positions[text.count] = kept
+                    text.append(kept.map { units[$0] })
+                } else { text.append(units) }
+            }
+            lines = TextLines(text)
+        }
+    }
+
+    private var firstRows = [Int]()
+    private func indexRows() {
+        firstRows = rows.indices.filter { !rows[$0].quiet && rows[$0].range.location == 0 }
+    }
+
+    private var searchIndex: SearchIndex?
+    private var searcher: Searcher?
+    private var searchProgress: Progress?
+    private var pendingBackwards = false
+    private var matches = [Match]()
+    private var hits = [ClosedRange<Place>]()
+    var onMatchesChange: (() -> Void)?
+    var matchCount: Int { hits.count }
+    var searching: Bool { searchProgress != nil }
+    var searchIsValid: Bool { searcher?.isValid ?? true }
+
+    func setSearch(_ query: SearchQuery?) {
+        searchProgress?.cancel()
+        searchProgress = nil
+        matches = []
+        hits = []
+        searcher = query.flatMap { $0.text.isEmpty ? nil : Searcher($0) }
+        defer { onMatchesChange?(); redraw() }
+        guard let searcher, searcher.isValid else { searchIndex = nil; firstRows = []; return }
+        if laidOutW != viewW { compose() }
+        if firstRows.isEmpty { indexRows() }
+        guard !firstRows.isEmpty else { return }
+        let cached = searchIndex
+        let strings = cached == nil ? firstRows.map { rows[$0].string as String } : []
+        let task = Progress(totalUnitCount: 1), before = chosen
+        searchProgress = task
+        pendingBackwards = false
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard !task.isCancelled else { return }
+            let index = cached ?? SearchIndex(strings)
+            let end = Pos(index.lines.count - 1, Int.max)
+            let found = searcher.search(index.lines, from: Pos(0, 0), to: end, progress: task)
+            DispatchQueue.main.async {
+                guard let self, self.searchProgress === task else { return }
+                self.searchProgress = nil
+                self.searchIndex = index
+                self.matches = found
+                self.mapMatches()
+                if self.chosen == before, self.currentMatch == nil { self.findNext(backwards: self.pendingBackwards) }
+                self.onMatchesChange?()
+                self.redraw()
+            }
+        }
+    }
+
+    /// The text offsets stay valid when the window changes width. Only the wrapped rows move.
+    private func mapMatches() {
+        hits.removeAll(keepingCapacity: true)
+        guard let searchIndex, !matches.isEmpty else { return }
+        var row = 0
+        for match in matches {
+            guard firstRows.indices.contains(match.line) else { break }
+            row = max(row, firstRows[match.line])
+            let positions = searchIndex.positions[match.line]
+            let start = positions?[match.start] ?? match.start
+            let end = (positions?[match.end - 1] ?? (match.end - 1)) + 1
+            while row + 1 < rows.count, NSMaxRange(rows[row].range) <= start { row += 1 }
+            let from = Place(row: row, index: start)
+            while row + 1 < rows.count, NSMaxRange(rows[row].range) < end { row += 1 }
+            hits.append(from...Place(row: row, index: end))
+        }
+    }
+
+    private func firstHit(endingAfter p: Place) -> Int {
+        var lo = 0, hi = hits.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if hits[mid].upperBound <= p { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    var currentMatch: Int? {
+        guard let chosen else { return nil }
+        let i = firstHit(endingAfter: chosen.lowerBound)
+        return i < hits.count && hits[i] == chosen ? i : nil
+    }
+
+    func findNext(backwards: Bool) {
+        if searching { pendingBackwards = backwards; return }
+        guard !hits.isEmpty else { return }
+        let start = chosen?.lowerBound ?? head ?? Place(row: rows.firstIndex { $0.y + $0.h > scrollY } ?? 0, index: 0)
+        let at = firstHit(endingAfter: start)
+        let next = backwards ? at + hits.count - 1 : at + (currentMatch == nil ? 0 : 1)
+        let hit = hits[next % hits.count]
+        anchor = hit.lowerBound
+        head = hit.upperBound
+        let first = rows[hit.lowerBound.row], last = rows[hit.upperBound.row]
+        if first.y < scrollY || last.y + last.h > scrollY + viewH {
+            scrollY = first.y - viewH / 3
+            clampScroll()
+        }
+        redraw()
     }
 
     // MARK: Moving about
@@ -774,7 +916,8 @@ import Metal
 
     // MARK: Selecting
 
-    private var anchor: Place?, head: Place?
+    private var anchor: Place?
+    private var head: Place? { didSet { if !hits.isEmpty { onMatchesChange?() } } }
     private var chosen: ClosedRange<Place>? {
         guard let anchor, let head, anchor != head, anchor.row < rows.count, head.row < rows.count else { return nil }
         return min(anchor, head)...max(anchor, head)
@@ -840,7 +983,10 @@ import Metal
         redraw()
     }
 
-    override func cancelOperation(_ sender: Any?) { anchor = nil; head = nil; redraw() }
+    override func cancelOperation(_ sender: Any?) {
+        if searcher != nil { owner?.editor.onCancel?(); return }
+        anchor = nil; head = nil; redraw()
+    }
 
     /// A double click: the word there; a triple one: the row.
     private func select(around at: Place, wholeRow: Bool) {

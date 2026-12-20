@@ -9,16 +9,18 @@ struct PictureInfo {
     struct Row: Equatable { var name: String; var value: String; var link: URL? = nil }
     struct Section: Equatable { var title: String; var rows: [Row] }
 
-    static func read(_ url: URL) -> [Section] {
-        var sections = [file(url)]
+    static func read(_ url: URL, data: Data? = nil) -> [Section] {
+        var sections = [file(url, bytes: data?.count)]
         if url.pathExtension.lowercased() == "svg" {
-            if let image = NSImage(contentsOf: url) {
+            let image = if let data { NSImage(data: data) } else { NSImage(contentsOf: url) }
+            if let image {
                 sections.append(Section(title: String(localized: .pictureInfoImage),
                                         rows: [Row(name: String(localized: .pictureInfoDimensions), value: "\(number(image.size.width)) × \(number(image.size.height)) pt")]))
             }
             return sections
         }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0,
+        let source = if let data { CGImageSourceCreateWithData(data as CFData, nil) } else { CGImageSourceCreateWithURL(url as CFURL, nil) }
+        guard let source, CGImageSourceGetCount(source) > 0,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return sections }
         sections[0].rows.insert(Row(name: String(localized: .pictureInfoKind), value: PictureCanvas.name(ofType: CGImageSourceGetType(source) as String?, url)), at: 1)
         sections.append(image(source, properties))
@@ -33,11 +35,11 @@ struct PictureInfo {
         return sections
     }
 
-    private static func file(_ url: URL) -> Section {
+    private static func file(_ url: URL, bytes: Int?) -> Section {
         var rows = [Row(name: String(localized: .pictureInfoName), value: url.lastPathComponent),
                     Row(name: String(localized: .pictureInfoFolder), value: (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath)]
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
-        if let size = values?.fileSize {
+        let values = bytes == nil ? try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey]) : nil
+        if let size = bytes ?? values?.fileSize {
             let exact = NumberFormatter.localizedString(from: NSNumber(value: size), number: .decimal)
             let short = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
             rows.insert(Row(name: String(localized: .pictureInfoSize), value: size < 1000 ? short : "\(short) (\(exact) bytes)"), at: 1)
@@ -140,25 +142,13 @@ struct PictureInfo {
 }
 
 /// The picture's facts in a popup under the toolbar's ⓘ: sections of name and value, selectable to copy from.
-@MainActor final class PictureInfoController: NSViewController, NSTextViewDelegate {
-    private let sections: [PictureInfo.Section]
-    private static let width: CGFloat = 400, names: CGFloat = 132, pad: CGFloat = 14, tallest: CGFloat = 520
-
+@MainActor final class PictureInfoController: Popup.Info, NSTextViewDelegate {
     init(sections: [PictureInfo.Section]) {
-        self.sections = sections
-        super.init(nibName: nil, bundle: nil)
-        let room = NSSize(width: PictureInfoController.width - 2 * PictureInfoController.pad, height: .greatestFiniteMagnitude)
-        let tall = text.boundingRect(with: room, options: [.usesLineFragmentOrigin, .usesFontLeading]).height.rounded(.up)
-        preferredContentSize = NSSize(width: PictureInfoController.width, height: min(PictureInfoController.tallest, tall + 2 * PictureInfoController.pad))
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    private lazy var text: NSAttributedString = {
         let out = NSMutableAttributedString()
         let size = NSFont.smallSystemFontSize
         let row = NSMutableParagraphStyle()
-        row.tabStops = [NSTextTab(textAlignment: .left, location: PictureInfoController.names)]
-        row.headIndent = PictureInfoController.names
+        row.tabStops = [NSTextTab(textAlignment: .left, location: 132)]
+        row.headIndent = 132
         row.lineBreakMode = .byCharWrapping   // a path or a long number has no spaces to break at
         row.paragraphSpacing = 3
         for (i, section) in sections.enumerated() {
@@ -175,26 +165,14 @@ struct PictureInfo {
             }
         }
         if out.length > 0 { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
-        return out
-    }()
+        super.init(text: out, width: 400, padding: 14)
+    }
+    required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let pad = PictureInfoController.pad
-        let scroll = NSTextView.scrollableTextView()
-        scroll.frame = NSRect(origin: .zero, size: preferredContentSize)
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay
-        if let view = scroll.documentView as? NSTextView {
-            view.isEditable = false
-            view.isSelectable = true
-            view.drawsBackground = false
-            view.textContainerInset = NSSize(width: pad - 5, height: pad)   // (the container pads its lines 5 pt itself)
-            view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
-            view.delegate = self
-            view.textStorage?.setAttributedString(text)
-        }
-        view = scroll
+        super.loadView()
+        textView?.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+        textView?.delegate = self
     }
 
     /// A debug run opens no other app: it only notes where the click would lead.

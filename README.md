@@ -1,6 +1,6 @@
 # Modest
 
-**A fast, native Mac editor, free for personal and commercial use.** From a ten-line config to a gigabyte log, Modest keeps the focus on the file. It’s open source, with an AppKit interface and Metal text rendering. Every feature is included.
+**A fast, native Mac editor and viewer, free for personal and commercial use.** From a ten-line config to a gigabyte log, Modest keeps the focus on the file. It’s open source, with an AppKit interface and Metal text rendering. Every feature is included.
 
 **Coming from Sublime Text?** Keep the lightweight workflow and familiar key bindings. Modest also opens CSV and TSV files as editable tables and Markdown as a formatted page. These views are built in. In our small-file launch test, Modest opened faster than Sublime Text. [See the measurements below](#performance).
 
@@ -16,13 +16,43 @@ Download the [DMG](https://github.com/AlmazKo/Modest/releases/latest) for Apple 
 brew install --cask AlmazKo/tap/modest
 ```
 
+[See what’s new in Modest](CHANGELOG.md)
+
 ## From one file to a folder
 
 Work in a single file or a whole repository. Any folder can be your **scope** for browsing, search, and Git changes. Save the folders you come back to and switch between them without setting up a project.
 
+## Review changes
+
+Search Git history by message or hash. Select one commit or several to see what changed in each file. Read text diffs side by side, or drag the divider across two versions of an image.
+
+![Comparing two versions of an image in Wipe mode](docs/images/image-diff.png)
+
 ## Gallery
 
+Preview 3D models in Materials, Solid or Wireframe mode. Search rendered Markdown with ⌘F. Switch between a CSV or TSV table and its source without losing your place.
+
 <table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Review several commits together</strong><br>
+      <a href="docs/images/git-review.png"><img src="docs/images/git-review.png" width="460" alt="A combined text diff for four commits"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Search rendered Markdown</strong><br>
+      <a href="docs/images/markdown-search.png"><img src="docs/images/markdown-search.png" width="460" alt="Matches highlighted in a formatted README"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Edit CSV and TSV as tables</strong><br>
+      <a href="docs/images/csv-table.png"><img src="docs/images/csv-table.png" width="460" alt="CSV data in the table view"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Follow columns in text mode</strong><br>
+      <a href="docs/images/csv-source.png"><img src="docs/images/csv-source.png" width="460" alt="CSV source with color-coded columns"></a>
+    </td>
+  </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>Quick edits without opening a project</strong><br>
@@ -54,10 +84,6 @@ Work in a single file or a whole repository. Any folder can be your **scope** fo
     </td>
   </tr>
 </table>
-
-**CSV and TSV as editable tables**
-
-[![CSV data in the table view](docs/images/csv-table.png)](docs/images/csv-table.png)
 
 ## Performance
 
