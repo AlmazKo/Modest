@@ -99,9 +99,14 @@ import AppKit
             command(m, .nextError, .previousError)
         }
         _ = menu(String(localized: .menuView)) { m in
+            m.delegate = delegate
             command(m, .toggleSidebar)
             m.addItem(.separator())
-            command(m, .toggleWrap, .toggleLineNumbers, .toggleInvisibles, .toggleMinimap, .toggleStatusBar, .toggleSyntaxErrors, .toggleRenderMarkdown, .toggleSideBySide)
+            command(m, .toggleWrap, .toggleLineNumbers, .toggleInvisibles, .toggleMinimap, .toggleStatusBar, .toggleSyntaxErrors, .toggleRenderMarkdown)
+            let options = m.addItem(withTitle: String(localized: .htmlOptions), action: nil, keyEquivalent: "")
+            options.identifier = NSUserInterfaceItemIdentifier("htmlOptions")
+            options.isHidden = true
+            command(m, .toggleSideBySide)
             m.addItem(.separator())
             command(m, .zoomIn, .zoomOut, .zoomReset)
             m.addItem(.separator())

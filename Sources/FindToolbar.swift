@@ -3,6 +3,7 @@ import AppKit
 private extension NSToolbarItem.Identifier {
     static let outline = NSToolbarItem.Identifier("outline")
     static let render = NSToolbarItem.Identifier("render")
+    static let htmlOptions = NSToolbarItem.Identifier("htmlOptions")
     static let run = NSToolbarItem.Identifier("run")
     static let tableFormat = NSToolbarItem.Identifier("tableformat")
     static let addRow = NSToolbarItem.Identifier("addrow")
@@ -147,6 +148,10 @@ extension EditorView: FindTarget {
         page?.onMatchesChange = nil
         page = canvas
         options.caseOnly = canvas is HTMLPreview
+        let html = canvas as? HTMLPreview
+        htmlOptionsItem.isHidden = html == nil
+        htmlOptionsItem.isOn = html?.options.javaScript == true
+        htmlOptionsItem.toolTip = htmlOptionsItem.isOn ? String(localized: .htmlScriptsActive) : htmlOptionsItem.label
         canvas?.onMatchesChange = { [weak self] in self?.updateCounter() }
         if isActive {
             setActive(true, replace: false)
@@ -190,6 +195,7 @@ extension EditorView: FindTarget {
     /// Shown for Markdown files only: opens the headings tree.
     let outlineItem = DiscItem(itemIdentifier: .outline)
     let renderItem = DiscItem(itemIdentifier: .render)
+    let htmlOptionsItem = DiscItem(itemIdentifier: .htmlOptions)
     /// Shown over a script: runs it in the terminal.
     let runItem = DiscItem(itemIdentifier: .run)
     /// Shown while a CSV file is a table: a new row under the cursor's.
@@ -393,6 +399,10 @@ extension EditorView: FindTarget {
         renderItem.label = String(localized: .commandToggleRenderMarkdown)
         renderItem.action = #selector(AppDelegate.toggleRenderMarkdown(_:))
         renderItem.isHidden = true
+        htmlOptionsItem.label = String(localized: .htmlOptions)
+        htmlOptionsItem.image = FindToolbar.symbol("slider.horizontal.3", htmlOptionsItem.label)
+        htmlOptionsItem.onMenu = { [weak self] in (self?.page as? HTMLPreview)?.optionsMenu() }
+        htmlOptionsItem.isHidden = true
         showRendering()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -402,7 +412,7 @@ extension EditorView: FindTarget {
     // MARK: NSToolbarDelegate
 
     /// The buttons are `DiscItem`s, an island each: no spaces between them, the bar's own would set them a button's width apart.
-    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .tableFormat, .picture, .render, .outline, .search] }
+    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .tableFormat, .picture, .htmlOptions, .render, .outline, .search] }
 
     /// The picture's buttons, there while a picture is shown, and what they say of it: the two switches pressed while on,
     /// the first showing what a press of it gives — the real size, or the whole picture.
@@ -539,13 +549,14 @@ extension EditorView: FindTarget {
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { order }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        FindToolbar.sidebarItems + [.model, .tabs, .flexibleSpace, .errors, .space, .run, .addRow, .tableFormat, .picture, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
+        FindToolbar.sidebarItems + [.model, .tabs, .flexibleSpace, .errors, .space, .run, .addRow, .tableFormat, .picture, .htmlOptions, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
         case .outline: return outlineItem
         case .render: return renderItem
+        case .htmlOptions: return htmlOptionsItem
         case .run: return runItem
         case .tableFormat: return tableFormatItem
         case .addRow: return addRowItem

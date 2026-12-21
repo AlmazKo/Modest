@@ -365,7 +365,7 @@ class AppearanceTests(AppTestCase):
 
 
 class DocumentTests(AppTestCase):
-    def external_edit(self, path, change, after="wait:550", before="goto:1:1,type:X", idle="0.35", answers=""):
+    def external_edit(self, path, change, after="wait:550", before="goto:1:1,type:X", idle="0.35", answers="", args=()):
         dump = self.work / "conflict.dump"
         trace = self.work / "conflict.trace"
         env = {k: v for k, v in os.environ.items() if not k.startswith("MODEST_")}
@@ -374,7 +374,7 @@ class DocumentTests(AppTestCase):
                    MODEST_DO=f"{before},profile,wait:200,checkdisk,{after}")
         # Wait until the edit has actually reached the buffer before changing the file.
         with trace.open("wb") as log, subprocess.Popen(
-                [APP, path, "-autosave", "YES"], env=env, cwd=self.work, stderr=log) as process:
+                [APP, path, *args, "-autosave", "YES"], env=env, cwd=self.work, stderr=log) as process:
             try:
                 deadline = time.monotonic() + 10
                 while b"ms  profile open" not in trace.read_bytes():
@@ -387,6 +387,13 @@ class DocumentTests(AppTestCase):
                 if process.poll() is None:
                     process.terminate()
         return dump.read_bytes().decode()
+
+    def test_external_html_replacement_revokes_javascript(self):
+        path = self.fixture("agent.html", "<title>First</title><script>document.title='Running'</script>")
+        new = "<title>Second</title><script>document.title='Unexpected'</script>"
+        dump = self.external_edit(path, lambda p: p.write_text(new), before="wait:html,htmloption:javascript,wait:html",
+                                  after="wait:400,wait:html", args=("-renderMarkdown", "YES"))
+        self.assertIn("@html Second\n", dump)
 
     def test_manual_save_overwrites_or_recreates_only_when_told_to(self):
         for deleted in (False, True):
@@ -927,6 +934,39 @@ class ViewTests(AppTestCase):
         _, meta = self.launch(first, steps=f"open:{self.second},wait:300", args=self.RENDER)
         self.assertIn("@html off", meta)
         self.assertIn("@render no button", meta)
+
+    def test_html_javascript_is_opt_in_for_one_open_document(self):
+        source = "<title>Static</title><script>document.title='Interactive'</script>"
+        first = self.fixture("first.html", source)
+        other = self.fixture("other.html", source)
+        enable = "wait:html,htmloption:javascript,wait:html"
+        for extra, title in [
+            ("", "Interactive"),
+            (",htmloption:javascript,wait:html", "Static"),
+            (f",open:{other},wait:html", "Static"),
+            (f",open:{other},wait:html,tab:1,wait:html", "Interactive"),
+            (f",open:{other},wait:html,tab:1,closetab,open:{first},wait:html", "Static"),
+        ]:
+            with self.subTest(extra=extra):
+                text, meta = self.launch(first, steps=enable + extra, args=self.RENDER, autosave=False)
+                self.assertEqual(self.line(meta, "html"), "@html " + title)
+                self.assertEqual(text, source)
+                self.assertEqual(first.read_text(), source)
+
+    def test_html_options_apply_together_in_the_current_tab(self):
+        source = """<!doctype html><style>p { display: none }</style><p>Text</p>
+        <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='23' height='45'/%3E">
+        <script>window.onload = () => {
+            document.title = getComputedStyle(document.querySelector('p')).display + '-' + document.images[0].naturalWidth
+        }</script>"""
+        page = self.fixture("options.html", source)
+        steps = "wait:html,htmloption:javascript,wait:html,htmloption:styles,wait:html,htmloption:images,wait:html"
+        for extra, title in [("", "block-0"), (",htmloption:styles,wait:html", "none-0"),
+                             (",htmloption:images,wait:html", "block-23")]:
+            with self.subTest(extra=extra):
+                text, meta = self.launch(page, steps=steps + extra, args=self.RENDER, autosave=False)
+                self.assertEqual(self.line(meta, "html"), "@html " + title)
+                self.assertEqual(text, source)
 
     def test_large_html_uses_source_until_preview_is_requested(self):
         source = "<title>Large</title><!--" + "x" * (4 << 20) + "-->"

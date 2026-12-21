@@ -134,6 +134,7 @@ struct DiskCheck: Sendable {
             doc.declined = stamp
             return .conflict
         }
+        doc.htmlOptions = .init()
         doc.onDisk = stamp
         doc.declined = nil
         doc.encoding = revision.encoding

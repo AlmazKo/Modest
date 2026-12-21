@@ -47,7 +47,13 @@ struct Stamp: Equatable {
 @MainActor final class Doc {
     let id = UUID()
     let editor = EditorView()
-    var url: URL? { didSet { if url != oldValue { htmlOverride = nil } } }
+    var url: URL? {
+        didSet {
+            if url != oldValue { htmlOverride = nil; htmlOptions = .init() }
+        }
+    }
+    // Permission belongs to this open document only, never to a path in saved state.
+    var htmlOptions = HTMLPreviewOptions()
     // Large pages start in source mode. Previewing one is a choice for this tab alone.
     var htmlOverride: Bool?
     var htmlMode: Bool? {

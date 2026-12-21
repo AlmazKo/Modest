@@ -345,9 +345,10 @@ import AppKit
                 } else if step.hasPrefix("cell:") {   // "cell:2:3:text": the table's row 2, column 3 becomes that
                     let p = step.dropFirst(5).split(separator: ":", maxSplits: 2).map(String.init)
                     if p.count == 3, let r = Int(p[0]), let c = Int(p[1]) { sheet?.set(row: r - 1, column: c - 1, to: p[2]) }
-                } else if step.hasPrefix("tableformat:") {
-                    let name = String(step.dropFirst(12))
-                    if let menu = find?.tableFormatItem.onMenu?(), let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == name }) {
+                } else if step.hasPrefix("tableformat:") || step.hasPrefix("htmloption:") {
+                    let name = String(step.drop(while: { $0 != ":" }).dropFirst())
+                    let item = step.hasPrefix("htmloption:") ? find?.htmlOptionsItem : find?.tableFormatItem
+                    if let menu = item?.onMenu?(), let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == name }) {
                         menu.performActionForItem(at: index)
                     }
                 } else if step.hasPrefix("tablesort:") {   // a click on that column's header (0: the line numbers)
@@ -910,11 +911,17 @@ import AppKit
             if model != nil { model = nil; find?.showModel(nil) }
             if picture != nil { picture = nil; find?.showPicture(nil) }
             let unchanged = textIsShown()
-            if let html, html.file == file, root.table === html, unchanged { return }
+            if let html, html.file == file, html.options == doc.htmlOptions, root.table === html, unchanged { return }
             html?.closePreview()
-            let made = HTMLPreview(file: file, lines: editor.buffer.lines)
+            let made = HTMLPreview(file: file, lines: editor.buffer.lines, options: doc.htmlOptions)
+            made.onOptionsChange = { [weak self, weak made] options in
+                guard let self, let made, html === made, root.review == nil, made.file == doc.url else { return }
+                doc.htmlOptions = options
+                showSheet()
+            }
             made.onFailure = { [weak self, weak made] in
                 guard let self, let made, html === made else { return }
+                doc.htmlOptions = .init()
                 doc.htmlOverride = false
                 showSheet()
             }
@@ -1806,6 +1813,7 @@ import AppKit
         let again = u == url && !editor.isUntouched   // a reload keeps its place by itself
         // A large file shows its first megabyte at once; the rest is read off the main thread.
         guard let (text, staged) = DocumentFile.first(of: data, as: forced, prefer: u == url ? doc.encoding : nil) else { return }
+        doc.htmlOptions = .init()
         url = u
         onDisk = Stamp(u); declined = nil
         doc.encoding = text.encoding
@@ -2217,6 +2225,11 @@ import AppKit
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if let item = menu.items.first(where: { $0.identifier?.rawValue == "htmlOptions" }) {
+            item.submenu = root.review == nil ? html?.optionsMenu() : nil
+            item.isHidden = item.submenu == nil
+            return
+        }
         if menu === find?.scopesMenu { fillScopes(menu); return }
         if menu === menus.reopenMenu || menu === menus.convertMenu { fillEncodings(menu, reopen: menu === menus.reopenMenu); return }
         guard menu === menus.recentMenu else { return }

@@ -2423,6 +2423,28 @@
         }
       }
     },
+    "html.enableJavaScript": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable JavaScript"
+          }
+        }
+      }
+    },
+    "html.options": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTML Preview Options"
+          }
+        }
+      }
+    },
     "html.preview": {
       "extractionState": "manual",
       "localizations": {
@@ -2434,6 +2456,28 @@
         }
       }
     },
+    "html.scriptsActive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTML Preview Options (JavaScript Enabled)"
+          }
+        }
+      }
+    },
+    "html.showImages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Images"
+          }
+        }
+      }
+    },
     "html.source": {
       "extractionState": "manual",
       "localizations": {
@@ -2441,6 +2485,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Show HTML Source"
+          }
+        }
+      }
+    },
+    "html.useStyles": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Page Styles"
           }
         }
       }
