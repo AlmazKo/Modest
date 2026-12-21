@@ -965,7 +965,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Render Markdown"
+            "value": "Show Preview"
           }
         }
       }
@@ -2419,6 +2419,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "(untitled)"
+          }
+        }
+      }
+    },
+    "html.preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show HTML Preview"
+          }
+        }
+      }
+    },
+    "html.source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show HTML Source"
           }
         }
       }

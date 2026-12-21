@@ -146,6 +146,9 @@ def hello():
                 steps = "wait:650,profile,fold:2,wait:100"
                 text, meta = self.launch(path, steps=steps, MODEST_TRACE="1")
                 self.assertIn("@language " + mode, meta)
+                if ext == "html":
+                    self.assertIn("@html off", meta)
+                    self.assertIn("@render button", meta)
                 self.assertIn("@folds 2-190003 ", meta)
                 self.assertIn(("profile open " + mode).encode(), self.trace)
                 self.assertEqual(text, source)
@@ -900,6 +903,52 @@ class ViewTests(AppTestCase):
         self.fixture("other.md", "The other file.\n")
         text, meta = self.launch(path, steps="wait:400," + steps, args=self.RENDER, **variables)
         return text, meta
+
+    def test_html_preview_and_source_find_different_text(self):
+        source = '<title>Static</title><p class="hidden-markup">Hello <b>HTML</b></p>'
+        path = self.fixture("test.HTML", source)
+        text, meta = self.launch(path, steps="wait:html", args=self.RENDER, MODEST_FIND="Hello HTML")
+        self.assertIn("@render button", meta)
+        self.assertEqual(self.line(meta, "html"), "@html Static")
+        self.assertNotIn("red", self.line(meta, "find"))
+        self.assertEqual(text, source)
+        _, meta = self.launch(path, steps="wait:html", args=self.RENDER, MODEST_FIND="hidden-markup")
+        self.assertIn("0 results | red", self.line(meta, "find"))
+        _, meta = self.launch(path, args=("-renderMarkdown", "NO"), MODEST_FIND="hidden-markup")
+        self.assertIn("@html off", meta)
+        self.assertIn("@find hidden-markup | 1/1", meta)
+
+    def test_html_preview_follows_tabs_and_ignores_scripts(self):
+        first = self.fixture("one.htm", "<title>One</title><script>document.title='Changed'</script>")
+        second = self.fixture("two.xhtml", "<title>Two</title>")
+        steps = f"open:{second},wait:html,tab:1,wait:html"
+        _, meta = self.launch(first, steps=steps, args=self.RENDER)
+        self.assertEqual(self.line(meta, "html"), "@html One")
+        _, meta = self.launch(first, steps=f"open:{self.second},wait:300", args=self.RENDER)
+        self.assertIn("@html off", meta)
+        self.assertIn("@render no button", meta)
+
+    def test_large_html_uses_source_until_preview_is_requested(self):
+        source = "<title>Large</title><!--" + "x" * (4 << 20) + "-->"
+        path = self.fixture("large.html", source)
+        steps = "wait:800,toolbarpress:render,wait:html"
+        text, meta = self.launch(path, steps=steps, args=self.RENDER, autosave=False)
+        self.assertEqual(self.line(meta, "html"), "@html Large")
+        self.assertEqual(text, source)
+
+    def test_html_toolbar_previews_the_unsaved_buffer(self):
+        source = "<title>Page</title>"
+        path = self.fixture("draft.html", source)
+        _, initial = self.launch(path, autosave=False)
+        toggle = "toolbarpress:render,wait:150,"
+        start = "" if self.line(initial, "html") == "@html off" else toggle
+        steps = start + "goto:1:8,type:Draft," + toggle + "wait:html"
+        text, meta = self.launch(path, steps=steps, autosave=False)
+        self.assertEqual(self.line(meta, "html"), "@html DraftPage")
+        self.assertEqual(text, "<title>DraftPage</title>")
+        self.assertEqual(path.read_text(), source)
+        if not start:
+            self.launch(path, steps=toggle, autosave=False)
 
     def test_markdown_is_a_page_only_while_rendering_is_on(self):
         text, meta = self.page("wait:100")

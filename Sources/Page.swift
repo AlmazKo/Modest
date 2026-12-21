@@ -42,7 +42,7 @@ import Metal
 /// page's top — and then only what is in sight is drawn. Prose is in the system's font, code in the editor's; where
 /// a line breaks and where its glyphs stand is CoreText's typesetting, the glyphs are bitmaps in `ProseAtlas`, and a
 /// picture is drawn where an atlas keeps its emoji.
-@MainActor final class PageCanvas: MetalCanvas, FindTarget {
+@MainActor final class PageCanvas: MetalCanvas, PreviewFindTarget {
     weak var owner: Page?
     /// Where the file is: a picture's or a link's path is from here.
     var folder: URL?

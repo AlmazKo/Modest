@@ -47,7 +47,13 @@ struct Stamp: Equatable {
 @MainActor final class Doc {
     let id = UUID()
     let editor = EditorView()
-    var url: URL?
+    var url: URL? { didSet { if url != oldValue { htmlOverride = nil } } }
+    // Large pages start in source mode. Previewing one is a choice for this tab alone.
+    var htmlOverride: Bool?
+    var htmlMode: Bool? {
+        guard refused == nil, let url, CodeLanguage(fileExtension: url.pathExtension.lowercased()) == .html else { return nil }
+        return htmlOverride ?? (editor.highlighter.language != .light(.html) && Settings.renderMarkdown)
+    }
     var declined: Stamp?
     var checking = false
     var missing = false

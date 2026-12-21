@@ -1,6 +1,6 @@
 # Specification test coverage
 
-The suite includes 381 XCTest cases in `Tests/`, 190 integration tests in `scripts/test-integration.py`, and seven pixel test scenes in `scripts/test-render.py`. The integration tests drive the app with `MODEST_DO` and read its state with `MODEST_DUMP`. The pixel tests cover the editor, Markdown page, and table. Run the full suite with `scripts/test.sh`. A rule counts as covered only when a test checks its result.
+The suite includes 385 XCTest cases in `Tests/`, 194 integration tests in `scripts/test-integration.py`, and seven pixel test scenes in `scripts/test-render.py`. The integration tests drive the app with `MODEST_DO` and read its state with `MODEST_DUMP`. The pixel tests cover the editor, Markdown page, and table. Run the full suite with `scripts/test.sh`. A rule counts as covered only when a test checks its result.
 
 The table records a review on December 15, 2026. At that point there were 201 unit tests, 68 integration tests, and six pixel scenes. The percentages are estimates from that review. The next section lists coverage added afterward.
 
@@ -22,6 +22,7 @@ The table records a review on December 15, 2026. At that point there were 201 un
 - **Indent and Line Comment** — `IndentTests`: step and tabs per file, language convention, marker position, removal, Markdown.
 - **Run** — `RunnerTests` and `RunTests`: command, quotes, `package.json`, Makefile, `.command`, save before run.
 - **Table** — `SheetTests`: CRLF through all edits, uneven files, one undo step for clear and paste; `ViewTests`: view selection, write to file in cp1251 and CRLF, sort does not touch file, header via tab switch, search.
+- **HTML preview** — `HTMLPreviewTests` checks local CSS, SVG, UTF-8, script blocking, local resource boundaries and isolation of cookies, local storage and session storage. `ViewTests` checks rendered search, switching tabs, previewing unsaved edits and opening large HTML as source.
 - **Markdown page** — `ViewTests`: blocks, copy text, file links, anchor and network, size, rendered text search across formatting and wraps, hidden link targets, literal punctuation in code, search options and navigation, read-only search. Keys leave the file unchanged. `MarkdownBlocksTests`: reference links and their definitions, footnotes and their numbering, alerts, pictures in a line, character references, HTML tags' parts; files named as agents name them (`@path`, `path:line`, a file's name in code); `ViewTests`: such a file opened at its line, found in the folder above, a missing one left text; a footnote's link and ↩, a code label left out of a copy, a table's wrapped cells. Pixel baselines `markdown` (page) and `table`.
 - **Go to File** — `FileQueryTests`: word beginnings, adjacent letters, output order, folders, line and column.
 - **Tab strip** — `TabStripTests` checks that hovering a partially visible tab leaves both rounded corners transparent at either end of the strip.

@@ -1,18 +1,19 @@
 # File views
 
-Modest shows CSV and TSV files as editable tables, Markdown as read-only pages, images as pictures and 3D files as interactive models. All four views use the Metal canvas. Cell edits change the underlying text through the editor.
+Modest shows CSV and TSV files as editable tables, Markdown as read-only pages, images as pictures and 3D files as interactive models. These views use the Metal canvas. HTML pages use WebKit. Cell edits change the underlying text through the editor.
 
 See the [editor](editor.md), [rendering and scrollbars](rendering.md), [syntax highlighting and the disabled inline Markdown mode](syntax.md) (`EditorView.inlineMarkdown`), [file tree](tree.md), [documents and encodings](documents.md), and [toolbar and popups](window.md).
 
 ## Mode Switching
 
 - **One setting for all text previews**: `Settings.renderMarkdown` (defaults key `renderMarkdown`). The default is on.
-- **Toggled by**: toolbar button `render` and View → **Render Markdown** menu item (checkmark = enabled; no default shortcut). Both call `toggleRenderMarkdown`: the setting flips, the button redraws, and the view changes immediately.
-- **Button and menu item exist only for files with something to show** (`EditorView.hasRendering`: Markdown, CSV, TSV, SVG or a text model); for others, the button is hidden and the menu item is disabled.
+- **Toggled by**: toolbar button `render` and View → **Show Preview** menu item (checked when enabled, ⇧⌘V in the VS Code keymap). Both call `toggleRenderMarkdown`: the setting flips, the button redraws, and the view changes immediately.
+- **Button and menu item exist only for files with something to show** (Markdown, HTML, CSV, TSV, SVG or a text model); for others, the button is hidden and the menu item is disabled.
 - **Button appearance depends on the file**: for CSV/TSV — `tablecells`, filled (`tablecells.fill`) while the table is shown; for Markdown — crossed-out markup angle brackets while the page is shown. Table tooltips: 'The file is shown as a table: click to see its text' / 'The file is shown as text: click to show it as a table'. Markdown tooltips remain from the previous mode ('…shown without its markup…').
 - **How Modest chooses the view** (`showSheet()`, called with each `updateTitle` and on switch):
   - the mode is enabled and the file is accepted (`refused == nil`).
   - a text model begins importing immediately. Other previews wait for the full text (`loading == nil`).
+  - HTML opens in WebKit once the document is loaded. Large HTML files default to source mode as described below.
   - SVG opens its picture preview.
   - editor has a table format (`editor.sheetFormat`) → table;
   - otherwise file language is Markdown and tab is not empty (`!doc.vacant`) → page;
@@ -27,6 +28,15 @@ See the [editor](editor.md), [rendering and scrollbars](rendering.md), [syntax h
 - **Status bar**: left of position — “total count”: for table `N rows, M columns`, otherwise `N lines`. Position for table is written by `Sheet.positionStatus`, for page — by editor (its hidden caret).
 
 How it works: `AppDelegate.showSheet()` puts view in `RootView.table` (same rectangle as editor); `textIsShown()` remembers buffer and its edit counter (`buffer.edits`) from which view was read. Why: `showSheet` comes with each `updateTitle`, and page layout is longer than frame — re-reading on each call caused scroll janks.
+
+## HTML preview
+
+- Open an `.html`, `.htm` or `.xhtml` file to view the current buffer in a nonpersistent `WKWebView`. A spinner covers the initial load. Use the source button to edit, then the globe to see the result without saving.
+- Files in the lightweight HTML syntax mode (4 MiB or more on disk) open as source. The preview switch for these files affects only the current tab. If WebKit cannot load the document, Modest returns to its source.
+- Each preview has a fresh nonpersistent website data store. Cookies, local storage and session storage are isolated even when two previews display the same file.
+- The page loads stylesheets, fonts and images from the document folder and its subfolders. Inline styles and embedded images are supported. Scripts, remote resources, form submissions and navigation away from the document are disabled. Fragment links stay on the page.
+- ⌘F uses WebKit to find visible text. Match Case, Next and Previous work in preview. Switch to source for a result count, whole words, regular expressions and replacement.
+- Zoom commands change the page scale. Actual Size resets both page zoom and pinch magnification. Switching tabs closes the preview and leaves the editor buffer and undo history intact.
 
 ## Table: what counts as a table
 

@@ -72,7 +72,7 @@ On the right, in this order (`FindToolbar.order`):
 | Add Row + (`addrow`) | New table row below the current one | CSV/TSV shown as a table |
 | Table Format (`tableformat`) | Choose the separator, quote character and header setting for this tab | CSV/TSV shown as a table |
 | Model Display (`model`) | Choose Materials, Solid or Wireframe under Display, or toggle Dark background | A 3D scene has loaded |
-| Formatting (`render`) | Toggles `renderMarkdown`. Markdown: `</>`, strikethrough, while markup is hidden. CSV/TSV: `tablecells`, filled, while the table is shown | File is Markdown, CSV, TSV, SVG or a text model |
+| Formatting (`render`) | Toggles `renderMarkdown`. HTML uses a globe to preview and angle brackets to return to source. Markdown uses crossed-out angle brackets while markup is hidden. CSV/TSV: `tablecells`, filled, while the table is shown | File is Markdown, HTML, CSV, TSV, SVG or a text model |
 | File Structure (`outline`, list) | Markdown file headings in a popup under the button | Markdown only |
 | Search (`search`, magnifying glass) | Opens and closes the file search bar (⌘F only opens) | Always |
 
@@ -127,7 +127,7 @@ The menu is built from a list of commands (`Command`), keys are provided by the 
 | | Next Conflict / Previous Conflict | none | |
 | | Next / Previous Highlighted Error | F2 / ⇧F2 | |
 | View | Project Files | ⌘1 | Sidebar; disabled if no folder is open |
-| | Soft Wrap, Line Numbers, Show Invisibles, Minimap, Status Bar, Syntax Check, Render Markdown | none | Checkboxes; Render Markdown is disabled if the file has no content to render |
+| | Soft Wrap, Line Numbers, Show Invisibles, Minimap, Status Bar, Syntax Check, Show Preview | none | Checkboxes; Show Preview is disabled if the file has no content to render |
 | | Side by Side | none | Checkable in a text diff, also available from either pane’s context menu |
 | | Bigger / Smaller / Actual Size | ⌃⇧. / ⌃⇧, / ⌘0 | Font size ±1 and 12 pt; on Markdown pages — page size ±1 and 15 pt |
 | | Collapse / Expand / Collapse All / Expand All | ⌘− / ⌘= / ⇧⌘− / ⇧⌘= | Folding |
@@ -230,7 +230,7 @@ Settings without a row in the window:
 | View | Line Numbers | on | `lineNumbers` |
 | View | Minimap | off | `minimap` |
 | View | Status Bar | off | `statusBar` |
-| View, toolbar button | Render Markdown | on | `renderMarkdown` |
+| View, toolbar button | Show Preview | on | `renderMarkdown` |
 | «…» above tree | File Size / Date Modified / Nothing | File Size | `treeDetail` (`size`/`date`/`none`) |
 | «…» above tree | Git Status Marks | off | `treeGitMarks` |
 | «…» above tree | Hidden Files | on | `treeHiddenFiles` |
@@ -411,6 +411,7 @@ Debug launch: `MODEST_DUMP=<file>` and `MODEST_DO="step,step,…"`; override set
 | Toolbar buttons | `toolbarpress:render` / `run` / `search` / `outline` / `addrow` (menu button — `errors`, `run` over targets — opens menu) | Colors — `MODEST_SNAPSHOT=<png>` → `<png>.window.png`; button glass — only in the real window |
 | Toolbar button menu | `toolbarclick:<tooltip>` — only in the active window, intercepts screen | screenshot of the real window |
 | Sidebar width | `sidebarwidth:N` | `@frames`, `@sidebar collapsed` |
+| HTML | `wait:html` waits for WebKit to finish loading. Use `toolbarpress:render` to switch views. | `@html` with the page title, loading or off |
 | Menu | `menukey:cmd+shift+z`, command name as step (`toggleSidebar`, `toggleRenderMarkdown`…; `goToLine` opens a modal dialog) | `@menu File > …` — File items with keys |
 | Status bar | `-statusBar YES`, `goto:L:C`, `carets:…`, `cellgo:R:C[:+]` | `@status` — displayed elements left to right; `@title` — tab bar title and status; `@encoding` |
 | Settings | `MODEST_SETTINGS=<png>`, `MODEST_SETTINGS_ROW=0\|1` | screenshot of settings window |

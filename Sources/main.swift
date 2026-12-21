@@ -158,10 +158,11 @@ import AppKit
                         resume()
                         return
                     }
-                    if step == "wait:branch" || step == "wait:history" || step == "wait:patch" || step == "wait:comparison" || step == "wait:pictureinfo" || step == "wait:split" {
+                    if step == "wait:html" || step == "wait:branch" || step == "wait:history" || step == "wait:patch" || step == "wait:comparison" || step == "wait:pictureinfo" || step == "wait:split" {
                         let deadline = ProcessInfo.processInfo.systemUptime + 5
                         @MainActor func resume() {
                             let ready = switch step {
+                            case "wait:html": self.html?.ready == true
                             case "wait:branch": self.tree?.branch != nil
                             case "wait:history": self.commitHistory?.loading == false
                             case "wait:split": self.review?.split != nil
@@ -419,11 +420,11 @@ import AppKit
             finishSearch(replace: env["MODEST_REPLACE"] == "all")
             }
             @MainActor func finishSearch(replace: Bool) {
-            if editor.searching || page?.canvas.searching == true || (env["MODEST_DUMP"] != nil && projectSearch.isSearchingText) {
+            if editor.searching || previewFindTarget?.searching == true || (env["MODEST_DUMP"] != nil && projectSearch.isSearchingText) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { finishSearch(replace: replace) }
                 return
             }
-            if replace && page == nil { editor.replaceAll(with: "REPLACED"); finishSearch(replace: false); return }
+            if replace && previewFindTarget == nil { editor.replaceAll(with: "REPLACED"); finishSearch(replace: false); return }
             if env["MODEST_SETTINGS"] != nil {
                 showSettings(nil)
                 if let row = env["MODEST_SETTINGS_ROW"].flatMap({ Int($0) }) { SettingsWindowController.shared.selectRow(row) }
@@ -471,7 +472,7 @@ import AppKit
                     case .light(let code): languageName = code.rawValue + "-light"
                     case .code(let code): languageName = code.rawValue
                     }
-                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@page \(page?.summary ?? "off")\n@model \(model?.summary ?? "off")\n@picture \(picture?.summary ?? "off")\(picture.map { "\n@info " + (find?.pictureInfoShown == true ? "shown " : "") + PictureInfo.summary(PictureInfo.read($0.url)) } ?? "")\n@render \(find?.renderItem.isHidden == false ? "button" : "no button")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
+                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@html \(html.map { $0.ready ? ($0.title ?? "ready") : "loading" } ?? "off")\n@page \(page?.summary ?? "off")\n@model \(model?.summary ?? "off")\n@picture \(picture?.summary ?? "off")\(picture.map { "\n@info " + (find?.pictureInfoShown == true ? "shown " : "") + PictureInfo.summary(PictureInfo.read($0.url)) } ?? "")\n@render \(find?.renderItem.isHidden == false ? "button" : "no button")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
                     var menu = ""
                     for item in NSApp.mainMenu?.item(withTitle: String(localized: .menuFile))?.submenu?.items ?? [] where !item.isSeparatorItem {
                         let s = Shortcut.display(key: item.keyEquivalent, modifiers: item.keyEquivalentModifierMask)
@@ -568,7 +569,7 @@ import AppKit
             if d.editor.isDirty { d.preview = false; self.idleSave.schedule() }   // an edited file keeps its tab
             if d === self.doc, self.sheet?.editor === d.editor { self.sheet?.changed() }
             if d === self.doc, self.page?.editor === d.editor { self.page?.changed() }
-            if d === self.doc, self.model != nil, d.refused == nil { self.showSheet() }
+            if d === self.doc, self.model != nil || self.html != nil, d.refused == nil { self.showSheet() }
             if d === self.doc, self.sheet?.editor === d.editor || self.page?.editor === d.editor { _ = self.textIsShown() }
             if d === self.doc { self.window.isDocumentEdited = d.editor.isDirty; self.updateStatus() }   // (the lines counted there)
             // Every keystroke comes here; the tabs change only when the file turns dirty, clean or permanent.
@@ -613,7 +614,7 @@ import AppKit
     private func attachToolbar() {
         let find = FindToolbar(editor: editor)
         self.find = find
-        find.showPage(page?.canvas)
+        find.showPage(previewFindTarget)
         find.scopesMenu.delegate = self
         refreshScopes()
         find.tabs.onSelect = { [weak self] in self?.selectTab($0) }
@@ -624,6 +625,7 @@ import AppKit
         find.outlineItem.target = self
         find.outlineItem.isHidden = editor.highlighter.language != .markdown
         find.renderItem.target = self
+        find.htmlMode = doc.htmlMode
         find.rendersModel = editor.rendersModel
         find.runItem.target = self
         find.tableFormatItem.onMenu = { [weak self] in self?.sheet?.formatMenu() }
@@ -862,7 +864,11 @@ import AppKit
     @objc func toggleRenderMarkdown(_ sender: Any?) {
         sheet?.endEditing(commit: true)
         let position = sheet?.sourcePosition
-        Settings.renderMarkdown.toggle()
+        if let mode = doc.htmlMode, editor.highlighter.language == .light(.html) || doc.htmlOverride != nil {
+            doc.htmlOverride = !mode
+        } else {
+            Settings.renderMarkdown.toggle()
+        }
         find?.showRendering()
         showSheet()
         if let position, sheet == nil { editor.jump(to: position) }
@@ -872,6 +878,11 @@ import AppKit
     /// The table a CSV or TSV file is shown as while "rendered" is on, in the editor's place.
     private var sheet: Sheet? { willSet { sheet?.remember() } }
     private var page: Page?   // a Markdown file shown as a page
+    private var html: HTMLPreview?
+    private var previewFindTarget: (any PreviewFindTarget)? {
+        if let html { return html }
+        return page?.canvas
+    }
     private var model: ModelCanvas?
     private var picture: PictureCanvas?   // a picture file shown as the picture: in the notice's place, or — an SVG's — in the table's
     /// The text the table or the page was last read from: a buffer, and how many times it had been changed.
@@ -885,13 +896,36 @@ import AppKit
 
     @objc func addTableRow(_ sender: Any?) { sheet?.add(below: true); sheet?.focus() }
 
-    /// What stands in the editor's place while "rendering" is on: a CSV or TSV file's table, a Markdown file's page.
+    /// What stands in the editor's place while preview is on.
     private func showSheet() {
         defer {
-            if root.review == nil { find?.showPage(page?.canvas) }
+            if root.review == nil { find?.showPage(previewFindTarget) }
             find?.addRowItem.isHidden = sheet == nil
             find?.tableFormatItem.isHidden = sheet == nil
         }
+        let htmlMode = doc.htmlMode
+        find?.htmlMode = htmlMode
+        if htmlMode == true, loading == nil, let file = url {
+            sheet = nil; page = nil
+            if model != nil { model = nil; find?.showModel(nil) }
+            if picture != nil { picture = nil; find?.showPicture(nil) }
+            let unchanged = textIsShown()
+            if let html, html.file == file, root.table === html, unchanged { return }
+            html?.closePreview()
+            let made = HTMLPreview(file: file, lines: editor.buffer.lines)
+            made.onFailure = { [weak self, weak made] in
+                guard let self, let made, html === made else { return }
+                doc.htmlOverride = false
+                showSheet()
+            }
+            html = made
+            editor.focusProxy = made
+            root.table = made
+            if window.firstResponder === editor { window.makeFirstResponder(made) }
+            updateStatus()
+            return
+        }
+        if let html { html.closePreview(); self.html = nil }
         let render = Settings.renderMarkdown && refused == nil
         // The importer reads the file independently of the editor's staged text load.
         if render, editor.rendersModel, let file = url, !doc.vacant {
@@ -1117,7 +1151,7 @@ import AppKit
         find?.editor = editor
         find?.showingDiff = false
         find?.showReviewPicture(nil)
-        find?.showPage(page?.canvas)
+        find?.showPage(previewFindTarget)
         tree?.deselectReviewFile()
     }
 
@@ -1558,7 +1592,7 @@ import AppKit
 
     /// The file on screen has a rendered view and a source to go between. A raster picture or a notice over the tab has not,
     /// whatever the document under it is.
-    private var offersRendering: Bool { refused == nil && editor.hasRendering }
+    private var offersRendering: Bool { refused == nil && (editor.hasRendering || doc.htmlMode != nil) }
 
     private func updateTitle() {
         tree?.branch = branch
@@ -2124,7 +2158,8 @@ import AppKit
             }
         }
         switch item.action {
-        case #selector(replace(_:)): return page == nil
+        case #selector(replace(_:)): return previewFindTarget == nil
+        case #selector(toggleWords(_:)), #selector(toggleRegex(_:)): return html == nil || projectSearch.hasKeyboard
         case #selector(revertDocument(_:)): return url != nil && refused == nil
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)): return refused == nil && loading == nil && !doc.vacant
         case #selector(revealInFinder(_:)): return (refused ?? url) != nil
@@ -2141,7 +2176,7 @@ import AppKit
         case #selector(toggleInvisibles(_:)): item.state = Settings.showInvisibles ? .on : .off; return true
         case #selector(toggleMinimap(_:)): item.state = Settings.minimap ? .on : .off; return true
         case #selector(toggleStatusBar(_:)): item.state = Settings.statusBar ? .on : .off; return true
-        case #selector(toggleRenderMarkdown(_:)): item.state = Settings.renderMarkdown ? .on : .off; return offersRendering
+        case #selector(toggleRenderMarkdown(_:)): item.state = (doc.htmlMode ?? Settings.renderMarkdown) ? .on : .off; return offersRendering
         case #selector(toggleSyntaxErrors(_:)): item.state = Settings.syntaxErrors ? .on : .off; return true
         case #selector(toggleTreeGitMarks(_:)): item.state = Settings.treeGitMarks ? .on : .off; return true
         case #selector(toggleTreeHiddenFiles(_:)): item.state = Settings.treeHiddenFiles ? .on : .off; return true

@@ -56,8 +56,15 @@ import AppKit
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    var segmentCount: Int { buttons.count }
-    func isSelected(forSegment i: Int) -> Bool { on.indices.contains(i) && on[i] }
+    var caseOnly = false {
+        didSet {
+            guard caseOnly != oldValue else { return }
+            for button in buttons.dropFirst() { button.isHidden = caseOnly }
+            invalidateIntrinsicContentSize()
+        }
+    }
+    var segmentCount: Int { caseOnly ? 1 : buttons.count }
+    func isSelected(forSegment i: Int) -> Bool { i < segmentCount && on.indices.contains(i) && on[i] }
     func setSelected(_ selected: Bool, forSegment i: Int) {
         guard on.indices.contains(i), on[i] != selected else { return }
         on[i] = selected
@@ -65,7 +72,7 @@ import AppKit
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: CGFloat(buttons.count) * OptionToggles.plate.width + CGFloat(max(0, buttons.count - 1)) * OptionToggles.gap, height: OptionToggles.plate.height)
+        NSSize(width: CGFloat(segmentCount) * OptionToggles.plate.width + CGFloat(max(0, segmentCount - 1)) * OptionToggles.gap, height: OptionToggles.plate.height)
     }
     override func sizeToFit() { setFrameSize(intrinsicContentSize) }
     override var toolTip: String? { didSet { for button in buttons { button.toolTip = toolTip } } }

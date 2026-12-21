@@ -110,6 +110,11 @@ final class DiscItem: NSToolbarItem {
     func findNext(backwards: Bool)
 }
 
+@MainActor protocol PreviewFindTarget: FindTarget {
+    var onMatchesChange: (() -> Void)? { get set }
+    var selectedText: String { get }
+}
+
 extension EditorView: FindTarget {
     var matchCount: Int { matches.count }
     func setSearch(_ query: SearchQuery?) { setSearch(query, scope: nil) }
@@ -130,17 +135,18 @@ extension EditorView: FindTarget {
             editor.onMatchesChange = { [weak self] in self?.updateCounter() }
         }
     }
-    private var page: PageCanvas?
+    private var page: (any PreviewFindTarget)?
     private var target: any FindTarget {
         if let page { return page }
         return editor
     }
 
-    func showPage(_ canvas: PageCanvas?) {
+    func showPage(_ canvas: (any PreviewFindTarget)?) {
         guard canvas !== page else { return }
         if isActive { target.setSearch(nil) }
         page?.onMatchesChange = nil
         page = canvas
+        options.caseOnly = canvas is HTMLPreview
         canvas?.onMatchesChange = { [weak self] in self?.updateCounter() }
         if isActive {
             setActive(true, replace: false)
@@ -463,6 +469,7 @@ extension EditorView: FindTarget {
         }
     }
 
+    var htmlMode: Bool? { didSet { if htmlMode != oldValue { showRendering() } } }
     var rendersModel = false { didSet { if rendersModel != oldValue { showRendering() } } }
 
     /// Markup's angle brackets, struck out while Markdown is shown without its markup, whole while it is shown as written.
@@ -470,6 +477,12 @@ extension EditorView: FindTarget {
     var rendersTable = false { didSet { if rendersTable != oldValue { showRendering() } } }
 
     func showRendering() {
+        if let htmlMode {
+            let help = htmlMode ? String(localized: .htmlSource) : String(localized: .htmlPreview)
+            renderItem.image = FindToolbar.symbol(htmlMode ? "chevron.left.forwardslash.chevron.right" : "globe", help)
+            renderItem.toolTip = help
+            return
+        }
         let on = Settings.renderMarkdown
         if rendersModel {
             renderItem.image = FindToolbar.symbol(on ? "chevron.left.forwardslash.chevron.right" : "cube", on ? String(localized: .modelSource) : String(localized: .modelPreview))
@@ -683,6 +696,7 @@ extension EditorView: FindTarget {
     }
 
     func toggle(_ option: SearchOption) {
+        if options.caseOnly && option != .matchCase { return }
         option.toggle(in: options)
         push()
     }
@@ -715,6 +729,8 @@ extension EditorView: FindTarget {
             counter.stringValue = String(localized: .searchSearching)
         } else if n == 0 {
             counter.stringValue = String(localized: .searchResultsEmpty)
+        } else if page is HTMLPreview {
+            counter.stringValue = ""
         } else {
             let total = n >= Searcher.limit ? "\(n)+" : "\(n)"
             counter.stringValue = target.currentMatch.map { String(localized: .searchIndex($0 + 1, total)) } ?? String(localized: .searchResults(total))

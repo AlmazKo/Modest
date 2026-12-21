@@ -13,7 +13,7 @@ When you change behavior, update the relevant chapter in the same commit.
 | [Syntax and Navigation](syntax.md) | Language selection, tree-sitter grammars, parsing and light modes for large files, token colors, errors, Outline, Go to Declaration |
 | [File Tree](tree.md) | Open folder and tree header, reading folders, what is shown, Git status colors, "modified only", quick search, file operations, scopes |
 | [Documents and Files](documents.md) | `Doc`, opening and loading, encodings, saving and autosave, external changes, first screen, Back/Forward history, state between launches |
-| [File Types](views.md) | CSV/TSV tables, Markdown pages, pictures and 3D models |
+| [File Types](views.md) | CSV/TSV tables, Markdown and HTML pages, pictures and 3D models |
 | [Rendering, scrolling, and startup](rendering.md) | Metal pass, glyph atlases, frame assembly, frame schedule, scrolling, carets, themes, and startup |
 
 See [test coverage](coverage.md) for the rules that automated tests check.

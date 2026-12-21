@@ -96,7 +96,7 @@ While `loading != nil`:
 - Save and Save As are unavailable (menu items are disabled, `save()` beeps), autosave skips the file;
 - Reopen with Encoding and Convert to Encoding are disabled;
 - disk sync (`checkDisk`) is paused, comparison with HEAD waits for the full file;
-- the table and Markdown page views are unavailable;
+- the table, Markdown and HTML page views are unavailable;
 - "loading…" is shown to the right of the tabs.
 
 ### Very Large Files
