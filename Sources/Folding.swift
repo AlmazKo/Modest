@@ -16,7 +16,7 @@ struct Fold: Equatable {
     /// fenced code block, a heading's section or a paragraph of several lines; elsewhere it is what is
     /// indented deeper than the line — which leaves a closing brace on its own line in sight.
     func end(_ line: Int) -> Int? {
-        if highlighter.hasLightIndex { return highlighter.lightFold(line) }
+        if case .light = highlighter.language { return highlighter.lightFold(line) }
         let n = lines.count
         func blank(_ i: Int) -> Bool { indentWidth(lines[i]) == lines[i].count }
         guard line < n, !blank(line) else { return nil }

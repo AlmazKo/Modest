@@ -28,6 +28,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     /// "Open as Root" on a folder: the tree is to show that folder instead.
     var onRoot: ((URL) -> Void)?
     /// A file or folder went to the Trash.
+    var hasDirtyDocument: ((URL) -> Bool)?
     var onDelete: ((URL) -> Void)?
     /// The arrow keys moved the selection onto a file: show it, leaving the keyboard with the tree.
     var onBrowse: ((URL) -> Bool)?
@@ -635,7 +636,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     private var showsGuides = true
 
     private func updateMetrics() {
-        let size = CGFloat(Settings.treeSize)
+        let size = Settings.treeSize
         treeFont = .systemFont(ofSize: size)
         showsGuides = Settings.treeGuides
         let height = ceil(size * 1.2) + CGFloat(Settings.treeSpacing)
@@ -738,7 +739,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         guard let node = menuNode else { return }
         var notes = [String]()
         if node.isDirectory { notes.append(String(localized: .treeTrashFolderWarning)) }
-        if let current, current.path == node.url.path || current.path.hasPrefix(node.url.path + "/") { notes.append(String(localized: .treeTrashOpenWarning)) }
+        if hasDirtyDocument?(node.url) == true { notes.append(String(localized: .treeTrashOpenWarning)) }
         // By the row it is about; a row that is not on screen (a test names it by its path) — at the top of the tree.
         let row = outline.row(forItem: node)
         let rect = row >= 0 ? outline.rect(ofRow: row).intersection(outline.visibleRect) : NSRect(x: 0, y: outline.visibleRect.minY, width: outline.visibleRect.width, height: 0)
@@ -1396,10 +1397,13 @@ private final class FileCell: NSTableCellView {
             icon.leadingAnchor.constraint(equalTo: leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: TreeIcon.width),
+            // Let compact rows shrink the image without moving the label or the disclosure target.
+            icon.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -2),
             spinner.centerXAnchor.constraint(equalTo: icon.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
-            spinner.widthAnchor.constraint(equalToConstant: 14),
-            spinner.heightAnchor.constraint(equalToConstant: 14),
+            spinner.widthAnchor.constraint(equalTo: spinner.heightAnchor),
+            spinner.heightAnchor.constraint(lessThanOrEqualToConstant: 14),
+            spinner.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -2),
             name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: TreeIcon.gap),
             name.centerYAnchor.constraint(equalTo: centerYAnchor),
             beforeMeta,
@@ -1428,7 +1432,9 @@ private final class FileCell: NSTableCellView {
     func configure(_ node: FileNode, _ status: Git.Status?, _ label: String, font: NSFont, revisionMark: Character? = nil, reading: Bool = false, found: [NSRange] = []) {
         if name.font != font {
             name.font = font
-            meta.font = .monospacedDigitSystemFont(ofSize: max(10, font.pointSize - 3), weight: .regular)
+            let size = font.pointSize
+            meta.font = .monospacedDigitSystemFont(ofSize: min(size, max(10, size - 3)), weight: .regular)
+            mark.font = .monospacedSystemFont(ofSize: min(size, 11), weight: .semibold)
         }
         self.found = found
         showProgress(reading)
@@ -1613,12 +1619,12 @@ final class RoundButton: NSButton {
     private let flat: Bool
     private let showsHover: Bool
 
-    init(symbol: String, label: String, flat: Bool = false, weight: NSFont.Weight = .semibold, showsHover: Bool = true) {
+    init(symbol: String, label: String, flat: Bool = false, weight: NSFont.Weight = .semibold, showsHover: Bool = true, pointSize: CGFloat? = nil) {
         self.flat = flat
         self.showsHover = showsHover
         super.init(frame: .zero)
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: flat ? 11.5 : 10.5, weight: weight))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize ?? (flat ? 11.5 : 10.5), weight: weight))
         isBordered = false
         title = ""
         setAccessibilityLabel(label)

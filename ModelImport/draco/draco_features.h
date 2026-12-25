@@ -1,0 +1,5 @@
+// Match Draco 1.5.9's DRACO_GLTF_BITSTREAM configuration without requiring CMake.
+#pragma once
+#define DRACO_MESH_COMPRESSION_SUPPORTED
+#define DRACO_NORMAL_ENCODING_SUPPORTED
+#define DRACO_STANDARD_EDGEBREAKER_SUPPORTED

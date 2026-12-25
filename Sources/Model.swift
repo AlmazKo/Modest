@@ -2,17 +2,15 @@ import AppKit
 import Metal
 
 enum ModelFile {
-    static let extensions = ["usda", "usd", "usdc", "usdz", "obj", "stl", "ply", "abc", "dae", "scn"]
+    static let extensions = ["usda", "usd", "usdc", "usdz", "obj", "stl", "ply", "abc", "dae", "scn", "glb", "gltf"]
     static func handles(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
 
     /// Avoid reading a binary model into a text buffer just to reject it.
     static func binary(_ url: URL) -> Bool {
         switch url.pathExtension.lowercased() {
-        case "usdc", "usdz", "scn": return true
+        case "usdc", "usdz", "scn", "glb": return true
         case "usd", "stl", "ply", "abc":
-            guard let file = try? FileHandle(forReadingFrom: url) else { return false }
-            defer { try? file.close() }
-            guard let bytes = try? file.read(upToCount: 256) else { return false }
+            guard let bytes = DocumentFile.prefix(url, count: 256) else { return false }
             return bytes.starts(with: "PXR-USDC".utf8) || bytes.contains(0)
                 || (url.pathExtension.lowercased() == "ply" && String(decoding: bytes, as: UTF8.self).contains("format binary_"))
         default: return false
@@ -20,33 +18,7 @@ enum ModelFile {
     }
 }
 
-/// SceneKit lives in a loadable bundle so opening ordinary documents doesn't load the 3D stack.
-/// The serial importer owns the scene until it hands it to the main thread.
-private struct ImportedModel: @unchecked Sendable {
-    let source: ModestSceneSource
-    static let queue = DispatchQueue(label: "Modest.model", qos: .userInitiated)
-
-    static func read(_ url: URL, draft: TextLines?) -> Self? {
-        guard let path = Bundle.main.url(forResource: "ModelImport", withExtension: "bundle"),
-              let importer = Bundle(url: path)?.principalClass as? ModestSceneSource.Type else { return nil }
-        var file = url
-        var temporary: URL?
-        defer { if let temporary { try? FileManager.default.removeItem(at: temporary) } }
-        if let draft {
-            let buffer = TextBuffer()
-            buffer.lines = draft
-            file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(url.pathExtension)
-            guard let data = buffer.data(as: .utf8), (try? data.write(to: file, options: .withoutOverwriting)) != nil else { return nil }
-            temporary = file
-        }
-        let camera = ModelCamera()
-        guard let source = importer.load(url: file, directory: url.deletingLastPathComponent(), device: GPU.device,
-                                         yaw: camera.yaw, pitch: camera.pitch) else { return nil }
-        return Self(source: source)
-    }
-}
-
-struct ModelCamera {
+struct ModelCamera: Equatable, Sendable {
     var yaw = 0.55, pitch = 0.35, zoom = 1.0
     var pan = CGPoint.zero
 
@@ -67,7 +39,10 @@ struct ModelCamera {
 
 @MainActor final class ModelCanvas: ZoomCanvas {
     let url: URL
-    private var scene: ModestSceneSource?
+    private var scene: ModelProcess?
+    private var rendered: ModelProcess.Frame?
+    private var drawing = false
+    private var takingSnapshot = false
     private var texture: MTLTexture?
     private var failed = false
     private var load: DispatchWorkItem?
@@ -89,18 +64,18 @@ struct ModelCamera {
         self.url = url
         super.init()
         let work = DispatchWorkItem { @Sendable [weak self] in
-            let model = ImportedModel.read(url, draft: draft)
+            let model = ModelProcess.read(url, draft: draft)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.load = nil
-                self.scene = model?.source
+                self.scene = model
                 self.failed = model == nil
                 self.redraw()
                 self.onChange?()
             }
         }
         load = work
-        ImportedModel.queue.async(execute: work)
+        ModelProcess.queue.async(execute: work)
     }
     required init?(coder: NSCoder) { fatalError() }
     isolated deinit { load?.cancel() }
@@ -140,28 +115,40 @@ struct ModelCamera {
             }
             return
         }
-        if texture?.width != viewW || texture?.height != viewH {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: viewW, height: viewH, mipmapped: false)
-            d.usage = [.renderTarget, .shaderRead, .pixelFormatView]
-            d.storageMode = .private
-            texture = GPU.device.makeTexture(descriptor: d)
+        let frame = ModelProcess.Frame(w: viewW, h: viewH, camera: camera, style: style.rawValue, dark: darkBackground, time: time)
+        if takingSnapshot {
+            guard let image = ModelProcess.queue.sync(execute: { scene.render(frame) }) else { return }
+            texture = image.texture
+            rendered = frame
+        } else if !drawing, frame != rendered {
+            drawing = true
+            ModelProcess.queue.async { [weak self] in
+                let image = scene.render(frame)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.scene === scene else { return }
+                    self.drawing = false
+                    if let image {
+                        self.texture = image.texture
+                        self.rendered = frame
+                    } else {
+                        self.failed = true
+                        self.scene = nil
+                        self.started = nil
+                        self.onChange?()
+                    }
+                    self.drawWithScreen()
+                }
+            }
         }
-        // Both passes use the editor's queue. The color texture is read by GPU.pass just like a picture.
-        let timestamp = time
-        guard let texture, let cb = GPU.queue.makeCommandBuffer(),
-              scene.render(cb, texture: texture, yaw: camera.yaw, pitch: camera.pitch, zoom: camera.zoom, pan: camera.pan,
-                           style: style, darkBackground: darkBackground, time: timestamp) else {
-            failed = true
-            self.scene = nil
-            started = nil
-            onChange?()
-            redraw()
-            return
-        }
-        cb.commit()
+        guard let texture, texture.width == viewW, texture.height == viewH else { return }
         inst.append(Instance(x: 0, y: 0, w: Float(viewW), h: Float(viewH), u: 0, v: 0, color: 0xFFFF_FFFF, pad: 1))
         batches.append(GPU.Batch(count: 1, atlas: atlas.texture, pictures: texture))
-        if playing { drawWithScreen() }
+    }
+
+    override func snapshot() -> CGImage? {
+        takingSnapshot = true
+        defer { takingSnapshot = false }
+        return super.snapshot()
     }
 
     var sizeStatus: String {
@@ -201,18 +188,18 @@ struct ModelCamera {
     }
 
     func displayMenu() -> NSMenu {
-        let menu = NSMenu(), modes = NSMenu()
-        func add(_ menu: NSMenu, _ title: String, _ action: Action, checked: Bool) {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Action, checked: Bool) {
             let item = menu.addItem(withTitle: title, action: #selector(chooseDisplay(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = action.rawValue
             item.state = checked ? .on : .off
         }
-        menu.addItem(withTitle: String(localized: .modelDisplay), action: nil, keyEquivalent: "").submenu = modes
-        add(modes, String(localized: .modelMaterials), .materials, checked: style == .materials)
-        add(modes, String(localized: .modelSolid), .solid, checked: style == .solid)
-        add(modes, String(localized: .modelWireframe), .wire, checked: style == .wireframe)
-        add(menu, String(localized: .modelDark), .dark, checked: darkBackground)
+        add(String(localized: .modelMaterials), .materials, checked: style == .materials)
+        add(String(localized: .modelSolid), .solid, checked: style == .solid)
+        add(String(localized: .modelWireframe), .wire, checked: style == .wireframe)
+        menu.addItem(.separator())
+        add(String(localized: .modelDark), .dark, checked: darkBackground)
         return menu
     }
 

@@ -7,12 +7,36 @@ targets:
   ModelImport:
     type: bundle
     platform: macOS
-    sources: [ModelImport]
+    sources:
+      - ModelImport
+      - path: Vendor/draco/src/draco
+        buildPhase: sources
+        compilerFlags: ["-w"]
+        includes:
+          - "attributes/*.cc"
+          - "compression/attributes/attributes_decoder.cc"
+          - "compression/attributes/sequential*decoder*.cc"
+          - "compression/bit_coders/*decoder.cc"
+          - "compression/decode.cc"
+          - "compression/entropy/symbol_decoding.cc"
+          - "compression/mesh/*decoder*.cc"
+          - "compression/point_cloud/point_cloud_decoder.cc"
+          - "core/*.cc"
+          - "mesh/corner_table.cc"
+          - "mesh/mesh.cc"
+          - "mesh/mesh_attribute_corner_table.cc"
+          - "metadata/geometry_metadata.cc"
+          - "metadata/metadata.cc"
+          - "metadata/metadata_decoder.cc"
+          - "point_cloud/point_cloud.cc"
+        excludes: ["**/*test*.cc", "**/*encoder*.cc"]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.modest.editor.model-import
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSPrincipalClass: ModestScene
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/Vendor/draco/src", "$(SRCROOT)/ModelImport"]
         CLANG_ENABLE_OBJC_ARC: YES
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
@@ -55,8 +79,8 @@ targets:
         CFBundleDisplayName: Modest
         CFBundleIconFile: AppIcon
         LSApplicationCategoryType: public.app-category.developer-tools
-        CFBundleShortVersionString: "0.3"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "0.4"
+        CFBundleVersion: "4"
         NSPrincipalClass: NSApplication
         NSHighResolutionCapable: true
         CFBundleDocumentTypes:

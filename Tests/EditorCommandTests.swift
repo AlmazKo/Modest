@@ -16,6 +16,26 @@ final class EditorCommandTests: XCTestCase {
         String(decoding: view.buffer.data(), as: UTF8.self)
     }
 
+    func testLargeGlyphsKeepSeparateSlotsAndSmallGlyphsKeepOriginalTexture() {
+        for size in [24.0, 96.0] {
+            let atlas = GlyphAtlas(key: AtlasKey(family: "", size: size, spacing: size == 24 ? 1.1 : 3),
+                                   theme: .ideaLight, device: GPU.device)
+            var slots = Set<Int>()
+            func build() {
+                slots.removeAll()
+                for code in UInt16(33)...126 {
+                    let slot = atlas.slot(code)
+                    slots.insert(Int(slot.v) * atlas.texture.width + Int(slot.u))
+                }
+            }
+            build()
+            atlas.retryIfNeeded(build)
+            XCTAssertEqual(slots.count, 94)
+            XCTAssertEqual(atlas.pictures.width, 512)
+            if size == 24 { XCTAssertEqual(atlas.texture.width, 1024) }
+        }
+    }
+
     func testRollbackNavigatesHunksAndCanBeUndone() {
         let original = "a = 2\nsame\nb = 3"
         let view = editor(original)

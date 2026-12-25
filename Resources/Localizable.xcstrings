@@ -965,7 +965,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Render Markdown"
+            "value": "Show Preview"
           }
         }
       }
@@ -1087,6 +1087,237 @@
           "stringUnit": {
             "state": "translated",
             "value": "Actual Size"
+          }
+        }
+      }
+    },
+    "database.copySQL": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy SQL"
+          }
+        }
+      }
+    },
+    "database.changed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The database changed. Reload to continue."
+          }
+        }
+      }
+    },
+    "database.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No tables or views"
+          }
+        }
+      }
+    },
+    "database.filter": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WHERE …"
+          }
+        }
+      }
+    },
+    "database.invalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot open this SQLite database."
+          }
+        }
+      }
+    },
+    "database.invalidWhere": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter one WHERE condition without SQL comments or parameters."
+          }
+        }
+      }
+    },
+    "database.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading…"
+          }
+        }
+      }
+    },
+    "database.next": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Page"
+          }
+        }
+      }
+    },
+    "database.noResults": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching rows"
+          }
+        }
+      }
+    },
+    "database.noRows": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No rows"
+          }
+        }
+      }
+    },
+    "database.previous": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Page"
+          }
+        }
+      }
+    },
+    "database.page": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to Page"
+          }
+        }
+      }
+    },
+    "database.pageSize": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rows per Page"
+          }
+        }
+      }
+    },
+    "database.reload": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload Database"
+          }
+        }
+      }
+    },
+    "database.showSQL": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show SQL Source"
+          }
+        }
+      }
+    },
+    "database.showStructure": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Table Structure"
+          }
+        }
+      }
+    },
+    "database.structure": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Table Structure"
+          }
+        }
+      }
+    },
+    "database.table": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Table or View"
+          }
+        }
+      }
+    },
+    "database.tooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This selection is too large to preview or copy."
+          }
+        }
+      }
+    },
+    "database.viewValue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Value"
+          }
+        }
+      }
+    },
+    "database.whereHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a SQLite WHERE condition and press Return. Clear to show all rows."
           }
         }
       }
@@ -2423,6 +2654,205 @@
         }
       }
     },
+    "html.enableJavaScript": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable JavaScript"
+          }
+        }
+      }
+    },
+    "html.options": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTML Preview Options"
+          }
+        }
+      }
+    },
+    "html.preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show HTML Preview"
+          }
+        }
+      }
+    },
+    "html.scriptsActive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTML Preview Options (JavaScript Enabled)"
+          }
+        }
+      }
+    },
+    "html.showImages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Images"
+          }
+        }
+      }
+    },
+    "html.source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show HTML Source"
+          }
+        }
+      }
+    },
+    "html.useStyles": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Page Styles"
+          }
+        }
+      }
+    },
+    "font.options": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Font Preview"
+          }
+        }
+      }
+    },
+    "font.specimen": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Specimen"
+          }
+        }
+      }
+    },
+    "font.grid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Glyphs"
+          }
+        }
+      }
+    },
+    "font.face": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Typeface"
+          }
+        }
+      }
+    },
+    "font.weight": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weight"
+          }
+        }
+      }
+    },
+    "font.prompt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type to preview this font"
+          }
+        }
+      }
+    },
+    "font.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading font…"
+          }
+        }
+      }
+    },
+    "font.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t open this font."
+          }
+        }
+      }
+    },
+    "font.unsupported": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This font doesn’t contain the characters in the sample."
+          }
+        }
+      }
+    },
+    "font.glyphs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld glyph"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld glyphs"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "model.loading": {
       "extractionState": "manual",
       "localizations": {
@@ -2463,17 +2893,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Solid"
-          }
-        }
-      }
-    },
-    "model.display": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Display"
           }
         }
       }
@@ -3257,7 +3676,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saves changed files when you switch to another app, after 15 seconds without typing, and before a file is closed. Off, a file is saved only when you ask (⌘S)."
+            "value": "Saves changes after 15 seconds of inactivity, when you switch apps, and before closing a file. You can always save with ⌘S."
           }
         }
       }
@@ -3372,6 +3791,17 @@
         }
       }
     },
+    "settings.editor": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editor"
+          }
+        }
+      }
+    },
     "settings.extensionsInTabs": {
       "extractionState": "manual",
       "localizations": {
@@ -3422,7 +3852,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "What a file shows folded when it is opened: the imports at its top, and comments of several lines. A click on the folded line opens it."
+            "value": "Collapse imports and multiline comments when opening a file. Click a folded line to expand it."
           }
         }
       }
@@ -3444,7 +3874,18 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only monospaced fonts are listed. Default is the system fixed-pitch font. Bold Weight is what headings and other bold text are set in. Ligatures draw -> != >= as one shape in fonts that have them."
+            "value": "Only monospaced fonts are listed. Default uses the system monospace font. Ligatures join symbols like -> and != in supported fonts."
+          }
+        }
+      }
+    },
+    "settings.general": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "General"
           }
         }
       }
@@ -3477,7 +3918,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A dot marks a space, an arrow marks a tab, and a circle marks a nonbreaking space. A return arrow marks a line break."
+            "value": "· Space      → Tab      ° Nonbreaking space      ↵ Line break"
           }
         }
       }
@@ -3625,13 +4066,13 @@
         }
       }
     },
-    "settings.points": {
+    "settings.pointUnit": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld pt"
+            "value": "pt"
           }
         }
       }
@@ -3730,7 +4171,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Underlines what does not parse and marks it on the right edge. F2 goes to the next error."
+            "value": "Marks syntax errors in the text and along the right edge. Press F2 for the next error."
           }
         }
       }
@@ -3763,7 +4204,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A script runs in a new window of this terminal. The default is the application that opens .command files."
+            "value": "Run opens a new terminal window. Default uses the app that opens .command files."
           }
         }
       }
@@ -3823,6 +4264,28 @@
         }
       }
     },
+    "sheet.addSortAscending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add to Sort (Ascending)"
+          }
+        }
+      }
+    },
+    "sheet.addSortDescending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add to Sort (Descending)"
+          }
+        }
+      }
+    },
     "sheet.format": {
       "extractionState": "manual",
       "localizations": {
@@ -3830,6 +4293,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Table Format"
+          }
+        }
+      }
+    },
+    "sheet.removeFromSort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove from Sort"
           }
         }
       }
@@ -3984,6 +4458,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Clear Sorting"
+          }
+        }
+      }
+    },
+    "sheet.columns": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Columns"
           }
         }
       }
@@ -4947,7 +5432,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "It is open in the editor; unsaved changes will be lost."
+            "value": "Unsaved documents will stay open so you can save them elsewhere."
           }
         }
       }

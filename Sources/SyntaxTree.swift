@@ -7,10 +7,11 @@ enum CodeLanguage: String, CaseIterable {
     case json, yaml, swift, kotlin, java, python, javascript, typescript, tsx, go, rust, bash
     case toml, html, css, scss, dockerfile, xml, ini, properties, make, diff, lua, c, cpp, ruby, groovy, sql
     case csharp, php, scala, r, hcl
+    case objc, http, proto, graphql, strings, nginx, wgsl
 
-    init?(fileExtension: String) {
+    init?(fileExtension: String, url: URL? = nil) {
         switch fileExtension {
-        case "json", "jsonc", "json5", "geojson", "webmanifest", "jsonl", "ndjson": self = .json
+        case "json", "jsonc", "json5", "geojson", "gltf", "webmanifest", "jsonl", "ndjson": self = .json
         case "toml": self = .toml
         case "html", "htm", "xhtml": self = .html
         case "css": self = .css
@@ -34,6 +35,15 @@ enum CodeLanguage: String, CaseIterable {
         case "sql", "ddl", "dml", "psql", "mysql": self = .sql
         case "yaml", "yml": self = .yaml
         case "swift": self = .swift
+        case "m": self = .objc
+        case "http", "rest": self = .http
+        case "proto": self = .proto
+        case "graphql", "gql", "graphqls": self = .graphql
+        case "strings": self = .strings
+        case "nginx": self = .nginx
+        case "conf" where url?.path.contains("/nginx/") == true: self = .nginx
+        case "" where url?.path.contains("/nginx/sites-") == true: self = .nginx
+        case "wgsl", "wesl": self = .wgsl
         case "kt", "kts": self = .kotlin
         case "java": self = .java
         case "py", "pyi": self = .python
@@ -55,13 +65,15 @@ enum CodeLanguage: String, CaseIterable {
         case ".Rprofile": self = .r
         case "Gemfile", "Rakefile", "Podfile", "Fastfile", "Brewfile", "Vagrantfile": self = .ruby
         case "Jenkinsfile": self = .groovy
+        case "nginx.conf": self = .nginx
         case "Cargo.lock", "poetry.lock", "Pipfile", "uv.lock": self = .toml
         case ".zshrc", ".bashrc", ".bash_profile", ".zprofile", ".zshenv", ".profile": self = .bash
         case ".editorconfig", ".gitconfig", ".npmrc": self = .ini
         case ".prettierrc", ".eslintrc", ".babelrc", "composer.lock", "Pipfile.lock": self = .json
         case ".clang-format", ".yamllint": self = .yaml
         default:
-            if fileName.hasPrefix("Dockerfile.") || fileName.hasSuffix(".Dockerfile") { self = .dockerfile }
+            if fileName.hasSuffix(".nginx.conf") || fileName == "nginx.conf.template" { self = .nginx }
+            else if fileName.hasPrefix("Dockerfile.") || fileName.hasSuffix(".Dockerfile") { self = .dockerfile }
             else if fileName == ".env" || fileName.hasPrefix(".env.") { self = .properties }
             else { return nil }
         }
@@ -166,6 +178,13 @@ enum CodeLanguage: String, CaseIterable {
         case .scala: return tree_sitter_scala()!
         case .r: return tree_sitter_r()!
         case .hcl: return tree_sitter_hcl()!
+        case .objc: return tree_sitter_objc()!
+        case .http: return tree_sitter_http()!
+        case .proto: return tree_sitter_proto()!
+        case .graphql: return tree_sitter_graphql()!
+        case .strings: return tree_sitter_strings()!
+        case .nginx: return tree_sitter_nginx()!
+        case .wgsl: return tree_sitter_wesl()!
         }
     }
 
@@ -177,6 +196,7 @@ enum CodeLanguage: String, CaseIterable {
         case "makefile": self = .make
         case "c#", "c-sharp": self = .csharp
         case "terraform": self = .hcl
+        case "objective-c", "objectivec": self = .objc
         case "golang": self = .go
         case "python3": self = .python
         case "node": self = .javascript
@@ -189,7 +209,7 @@ enum CodeLanguage: String, CaseIterable {
     /// nil where the language has only block comments (HTML, XML, CSS).
     var lineComment: String? {
         switch self {
-        case .yaml, .python, .bash, .toml, .dockerfile, .properties, .make, .diff, .ruby, .r, .hcl: return "#"
+        case .yaml, .python, .bash, .toml, .dockerfile, .properties, .make, .diff, .ruby, .r, .hcl, .nginx, .graphql, .http: return "#"
         case .ini: return ";"
         case .lua, .sql: return "--"
         case .html, .xml, .css: return nil
@@ -198,7 +218,7 @@ enum CodeLanguage: String, CaseIterable {
     }
     var blockComment: (open: String, close: String)? {
         switch self {
-        case .json, .yaml, .python, .bash, .toml, .dockerfile, .ini, .properties, .make, .diff, .ruby, .r: return nil
+        case .json, .yaml, .python, .bash, .toml, .dockerfile, .ini, .properties, .make, .diff, .ruby, .r, .nginx, .graphql, .http: return nil
         case .html, .xml: return ("<!--", "-->")
         case .lua: return ("--[[", "]]")
         default: return ("/*", "*/")
@@ -207,7 +227,7 @@ enum CodeLanguage: String, CaseIterable {
     /// What Enter and Tab indent by when the file itself does not show its habit.
     var indent: Int {
         switch self {
-        case .json, .yaml, .toml, .html, .xml, .css, .scss, .ruby, .lua, .scala, .r, .hcl: return 2
+        case .json, .yaml, .toml, .html, .xml, .css, .scss, .ruby, .lua, .scala, .r, .hcl, .proto, .graphql: return 2
         default: return 4
         }
     }
@@ -216,7 +236,7 @@ enum CodeLanguage: String, CaseIterable {
     /// Blocks are bracketed; in the others they are indentation.
     var usesBraces: Bool {
         switch self {
-        case .yaml, .python, .toml, .html, .xml, .dockerfile, .ini, .properties, .make, .diff, .lua, .ruby, .sql: return false
+        case .yaml, .python, .toml, .html, .xml, .dockerfile, .ini, .properties, .make, .diff, .lua, .ruby, .sql, .strings, .http: return false
         default: return true
         }
     }
@@ -226,6 +246,9 @@ enum CodeLanguage: String, CaseIterable {
         if name.hasPrefix("_") { return nil }
         let parts = name.split(separator: ".")
         switch (self, name) {
+        case (.wgsl, "constant.numeric.integer"), (.wgsl, "constant.numeric.float"): return .number
+        case (.wgsl, "type"), (.graphql, "type"), (.proto, "type"): return .builtinType
+        case (.wgsl, "variable.other.member"): return .key
         case (.yaml, "property"): return .yamlKey
         case (.yaml, "type"), (.yaml, "label"): return .meta
         case (_, "string.special.key"): return .key
@@ -930,7 +953,7 @@ extension SyntaxTree {
 // MARK: Languages inside a language
 
 extension SyntaxTree {
-    /// A stretch of the text that is written in another language: the inside of a <script> or a <style>.
+    /// A range with a separate syntax tree inside the host document.
     struct Embedded {
         var start: Pos, end: Pos
         var language: CodeLanguage
@@ -943,10 +966,9 @@ extension SyntaxTree {
         return tree == nil ? -1 : version
     }
 
-    /// HTML only: what is inside each <script> and <style>, and what it is written in. A script whose type
-    /// says it is not a script — a template, a shader — is left as the text it is.
+    /// HTML script and style contents, or inline JSON in HTTP requests and responses.
     func embedded(_ lines: TextLines) -> [Embedded] {
-        guard language == .html else { return [] }
+        guard language == .html || language == .http else { return [] }
         return withRoot { root in
             var out = [Embedded]()
             var cursor = ts_tree_cursor_new(root)
@@ -955,7 +977,15 @@ extension SyntaxTree {
                 let node = ts_tree_cursor_current_node(&cursor)
                 let kind = type(node)
                 var descend = true
-                if kind == "script_element" || kind == "style_element" {
+                if language == .http && (kind == "json_body" || kind == "raw_body") {
+                    descend = false
+                    // Compact JSON is a raw_body in tree-sitter-http.
+                    let (a, b) = range(node)
+                    if a.line < lines.count, let first = lines[a.line].dropFirst(a.col).first(where: { $0 > 32 }),
+                       first == 123 || first == 91 {
+                        out.append(Embedded(start: a, end: b, language: .json))
+                    }
+                } else if kind == "script_element" || kind == "style_element" {
                     descend = false
                     var tag = "", inside: TSNode?
                     for i in 0..<ts_node_named_child_count(node) {

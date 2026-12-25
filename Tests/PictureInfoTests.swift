@@ -79,6 +79,24 @@ final class PictureInfoTests: XCTestCase {
         XCTAssertEqual(PictureInfo.read(folder.appendingPathComponent("absent.png")).first?.rows.first?.value, "absent.png")
     }
 
+    func testBinaryPictureProbeLeavesMislabeledTextEditable() throws {
+        let url = photo("small.png", type: .png, [:])
+        XCTAssertTrue(PictureSource.binary(url))
+        try Data("plain text".utf8).write(to: url)
+        XCTAssertFalse(PictureSource.binary(url))
+        try XCTUnwrap("wide text".data(using: .utf16LittleEndian)).write(to: url)
+        XCTAssertFalse(PictureSource.binary(url))
+    }
+
+    func testImageAndTilePixelBudgetsAreCheckedBeforeAllocation() throws {
+        let url = photo("small.png", type: .png, [:])
+        XCTAssertNotNil(PictureSource.read(url, density: 1, maxPixels: 32 * 20))
+        XCTAssertNil(PictureSource.read(url, density: 1, maxPixels: 32 * 20 - 1))
+        let source = PictureSource()
+        XCTAssertNil(source.bitmap(x: 0, y: 0, w: 8001, h: 8000, zoom: 1))
+        XCTAssertNil(source.bitmap(x: 0, y: 0, w: Int.max, h: Int.max, zoom: 1))
+    }
+
     func testTheFormatsNamesAreSpelledInWords() {
         XCTAssertEqual(PictureInfo.words("ExposureTime"), "Exposure Time")
         XCTAssertEqual(PictureInfo.words("ISOSpeedRatings"), "ISO Speed Ratings")
@@ -90,6 +108,10 @@ final class PictureInfoTests: XCTestCase {
 
     func testValuesAreShownAsALineOfText() {
         XCTAssertEqual(PictureInfo.shown(2.0, named: "ExposureTime"), "2 s")
+        XCTAssertTrue(PictureInfo.shown(Double.leastNonzeroMagnitude, named: "ExposureTime").hasSuffix(" s"))
+        var nested: Any = "deep"
+        for _ in 0..<40 { nested = [nested] }
+        XCTAssertEqual(PictureInfo.shown(nested), "…")
         XCTAssertEqual(PictureInfo.shown([1, 0, 2]), "1, 0, 2")
         XCTAssertEqual(PictureInfo.shown(Data(count: 12)), "12 bytes")
         XCTAssertEqual(PictureInfo.shown(true as NSNumber), "Yes")

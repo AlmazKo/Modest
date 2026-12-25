@@ -52,7 +52,7 @@ struct FileEncoding: Equatable {
 
     // MARK: Telling it from the bytes
 
-    fileprivate static let binaryProbeBytes = 8192
+    static let binaryProbeBytes = 8192
 
     /// The byte-order mark the file starts with, if any (UTF-32's before UTF-16's: they begin alike).
     static func bom(of data: Data) -> FileEncoding? {

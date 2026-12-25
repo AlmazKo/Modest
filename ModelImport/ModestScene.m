@@ -1,6 +1,8 @@
 #import "../Sources/ModelSource.h"
 #import <SceneKit/SceneKit.h>
 
+SCNScene *ModestGLTFScene(NSURL *url, NSURL *directory);
+
 static simd_quatf cameraRotation(double yaw, double pitch) {
     return simd_mul(simd_quaternion((float)yaw, (simd_float3){0,1,0}),
                     simd_quaternion((float)-pitch, (simd_float3){1,0,0}));
@@ -34,9 +36,11 @@ static simd_quatf cameraRotation(double yaw, double pitch) {
         // Collada rejects assetDirectoryURLs even when it names the document's own folder.
         if (![url.URLByDeletingLastPathComponent isEqual:directory] && ![url.pathExtension.lowercaseString isEqual:@"dae"])
             options[SCNSceneSourceAssetDirectoryURLsKey] = @[directory];
-        SCNScene *scene = [SCNScene sceneWithURL:url options:options error:nil];
+        NSString *format = url.pathExtension.lowercaseString;
+        SCNScene *scene = ([format isEqual:@"glb"] || [format isEqual:@"gltf"])
+            ? ModestGLTFScene(url, directory) : [SCNScene sceneWithURL:url options:options error:nil];
         if (!scene) return nil;
-        ModestScene *model = [[self alloc] initWithScene:scene device:device format:url.pathExtension.lowercaseString];
+        ModestScene *model = [[self alloc] initWithScene:scene device:device format:format];
         [model centerForYaw:yaw pitch:pitch];
         return model;
     } @catch (NSException *exception) {

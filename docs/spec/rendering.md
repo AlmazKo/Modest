@@ -31,16 +31,16 @@ Editor text is monospaced: each character is a CoreText bitmap in an atlas cell.
 
 - **Atlas key — `AtlasKey`**: family, style, bold style, ligatures, size in pixels (`Settings.fontSize × scale`), line spacing. A different key means a different atlas.
 - **Cell**: width is the rounded advance of the letter 'M', at least 1; height is `(ascent + descent + leading) × lineSpacing`, rounded. The baseline centers the font line in the cell.
-- **Coverage texture — `r8Unorm` 1024 × 1024**, cells in a `1024 / cellW` by `1024 / cellH` grid.
-- **Image texture (`pictures`) — `bgra8Unorm` 512 × 512**, premultiplied; it holds glyphs from the color font (`traitColorGlyphs`). The shader divides the color back by alpha.
+- **Coverage texture** starts at 1024 × 1024 in `r8Unorm`, with one slot per cell.
+- **Image texture (`pictures`)** starts at 512 × 512 in premultiplied `bgra8Unorm`. It holds glyphs from the color font (`traitColorGlyphs`). The shader divides the color back by alpha.
 - **Four styles**: regular, bold, italic, bold italic (`Settings.fonts`); style is the lower 2 bits. A family without bold or italic gets what CoreText returns, otherwise regular.
 - **ASCII 33…126 of the regular style is rasterized into `init`** — the first frame finds them ready. The rest are on first access (`slot`), with a system fallback font.
 - **Two cells are occupied by**: a surrogate pair, a character with selector `U+FE0F`, a wide character (`isWideUnit`), and any color glyph (centered in two cells). A pair of cells is always on the same grid row.
-- **Font smoothing and subpixel quantization are disabled** (`setShouldSmoothFonts(false)`): the atlas uses a gray coverage.
+- **Font smoothing**: Core Text draws glyphs and ligatures using the gray levels of the theme's default text and background. Each bitmap is converted to coverage once, so syntax colors share the same mask. Subpixel quantization stays disabled.
 - **Ligatures** (when enabled in settings and the line is drawn without a column map): a series of 2…8 characters `!#$%&*+-./:;<=>?@\^_|~[]{}` of the same kind, not broken by a line break and not under a link, is passed to CoreText as a whole. If the font returns one glyph per character, all from the requested font and not those for individual characters, the series is placed in the atlas as a row of cells, one per character; each glyph is placed at the start of its cell. The result (and failure, `-1`) is cached by series and style.
-- **Overflow**: the atlas forgets all slots and starts over, setting `didReset`; the frame in which this happened is assembled a second time (one retry).
+- **Overflow** rebuilds the frame from an empty atlas. If a single frame still needs more slots, only the texture that ran out of space doubles in each dimension, up to 8192 for coverage and 4096 for color.
 - **Underline and strikethrough** are rectangles: `underlineY`, `strikeY`, `lineThickness` calculates the atlas from font metrics.
-- **One atlas for all Metal views** (`EditorView.sharedAtlas`, yields `EditorView.atlas(scale:)`): editors of all tabs, table, page. The old atlas is simply released when the key changes.
+- **One atlas for all Metal views** (`EditorView.sharedAtlas`, yields `EditorView.atlas(scale:theme:)`): editors of all tabs, table, page. The atlas is replaced when the font key or the two gray levels change. Theme changes preserve table column widths.
 
 How it works: `GlyphAtlas` (`slot`, `ligature`, `ligatureSlot`, `rasterize`, `shape`, `forget`), `AtlasKey.current(scale:)`.
 
@@ -111,7 +111,7 @@ How it works: free functions `roundedFill`, `smoothFill` in `Scrolling.swift` (c
 
 ## `MetalCanvas`
 
-Everything that takes the editor’s place but is not the editor (`SheetCanvas`, `PageCanvas`) inherits `MetalCanvas`.
+Everything that takes the editor’s place but is not the editor (`GridCanvas`, `PageCanvas`) inherits `MetalCanvas`.
 
 - **Base provides**: its own `CAMetalLayer`, shared atlas (`atlas`), theme, scale, pixel size (`viewW`, `viewH`), arrays `inst` and `batches`, `redraw()`, `drawWithScreen()`, `snapshot()`.
 - **Subclass overrides**: `build()` (fill frame), `styleChanged(atlasChanged:)`, `sizeChanged()`, `otherAtlasReset()` (foreign atlas restarted — rebuild frame).
@@ -148,7 +148,7 @@ Why:
 
 ## Scrolling
 
-Offset — `scrollX`, `scrollY` in pixels, each view has its own; common — gesture reading and scrollbar.
+Each view keeps its own `scrollX` and `scrollY` offsets in pixels. All views share gesture handling and scrollbar drawing. `ScrollBar.fill` appends thumb rectangles directly to the frame’s instance buffer.
 
 - **Precise gesture (trackpad)**: delta in points × `scale`. **Mouse wheel**: delta × cell height (for table — row height).
 - **Gesture moves along one axis** (`WheelAxis`): the axis is chosen when the sum of absolute deltas on one axis reaches 3; before that, movement follows the majority direction. A new touch (`began` / `mayBegin`) resets the axis choice; inertia after finger lift preserves the gesture axis. This does not apply to the mouse wheel.
@@ -191,7 +191,7 @@ Why: blinking does not rebuild text and does not use a drawable — it is driven
 - **Three families of two themes**: `IDEA` (`ideaLight` / `ideaDark`), `IDEA Classic / Darcula`, `GitHub`; unknown name — `IDEA`. Selection — `Theme.named(Settings.themeFamily, dark:)`.
 - **Dark or light — based on `effectiveAppearance` appearance**; mode `Settings.appearance` (`system` / `light` / `dark`) sets `NSApp.appearance`, at startup — before window creation.
 - **Any setting sends `Settings.changed`**]; each `EditorView` (`reloadStyle`) and `MetalCanvas` (`restyle`) re-reads scale, theme, and the rest, compares `AtlasKey` and sets the frame. The same functions are called on appearance change, screen change (backing scale), and window entry.
-- **Font, weights, ligatures, size, spacing** are part of `AtlasKey`: changing them creates a new common atlas. Editor size — 8…48 pt, default 12 (⌘+/⌘− change by 1, reset — 12); spacing — 1.0…2.0 from list `Settings.lineSpacings`, default 1.1; empty family — system monospace font.
+- **Font, weights, ligatures, size, spacing** are part of `AtlasKey`: changing them creates a new common atlas. Editor size — 8…48 pt, default 12 (⌘+/⌘− change by 1, reset — 12); spacing — 1.0…3.0, default 1.1; empty family — system monospace font.
 - **Ligatures are disabled by default** (`d.bool(forKey: "ligatures")`).
 - **Caret shape, wrapping, line numbers, minimap, invisible characters, syntax errors** are read in `reloadStyle` into editor fields; in `excerpt` wrapping, numbers, minimap, invisible characters, and errors are always disabled.
 - **Background** — `clearColor` pass; the editor paints `window.backgroundColor` with the same color.
@@ -263,7 +263,7 @@ How it works: `Trace.mode`, `Trace.mark`, `Trace.sample` in `Trace.swift`.
 
 ## Verification
 
-General debug launch order and other steps — in `AGENTS.md`, section “Verification”.
+See [integration tests](../testing.md#integration) for the debug launch settings and test steps.
 
 | What | How |
 |---|---|

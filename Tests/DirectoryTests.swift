@@ -22,6 +22,54 @@ final class DirectoryTests: XCTestCase {
         return file
     }
 
+    func testConfinedReaderPinsDirectoryAndRejectsOversizeOrRedirectedFiles() throws {
+        let folder = root.appendingPathComponent("assets")
+        try write("assets/style.css", "abc")
+        let directory = try XCTUnwrap(DocumentFile.Directory(folder))
+        XCTAssertThrowsError(try directory.read("style.css", limit: 2))
+        XCTAssertThrowsError(try directory.read("../outside", limit: 100))
+        let moved = root.appendingPathComponent("old")
+        try fm.moveItem(at: folder, to: moved)
+        try write("assets/style.css", "new")
+        try fm.createSymbolicLink(at: moved.appendingPathComponent("redirect"), withDestinationURL: folder)
+        XCTAssertEqual(try directory.read("style.css", limit: 3), Data("abc".utf8))
+        XCTAssertThrowsError(try directory.read("redirect/style.css", limit: 100))
+        XCTAssertThrowsError(try DocumentFile.read(folder))
+    }
+
+    func testGitAndModelProfilesRejectForkAndReplacementByAnotherExecutable() throws {
+        // Use the shell as the one allowed program so the probes need no helper binary.
+        let shell = "/bin/bash"
+        let assets = try XCTUnwrap(DocumentFile.canonical(root.path))
+        let profiles = [(Git.profile, ["GIT=" + shell]),
+                        (ModelProcess.profile, ["BIN=" + shell, "APP=/bin", "FILE=" + shell, "ASSETS=" + assets])]
+        for (profile, parameters) in profiles {
+            for probe in ["exit 0", "exec /usr/bin/true", "(exit 0) & wait $!"] {
+                let process = Process(), out = Pipe()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+                process.arguments = parameters.flatMap { ["-D", $0] } +
+                    ["-p", profile, shell, "--noprofile", "--norc", "-c", "echo ready; " + probe]
+                process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C"]
+                process.currentDirectoryURL = root
+                process.standardOutput = out
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                process.waitUntilExit()
+                XCTAssertEqual(out.fileHandleForReading.readDataToEndOfFile(), Data("ready\n".utf8), probe)
+                XCTAssertEqual(process.terminationReason, .exit)
+                XCTAssertEqual(process.terminationStatus == 0, probe == "exit 0", probe)
+            }
+        }
+    }
+
+    func testGitSandboxCanReadButCannotWriteConfiguration() throws {
+        let config = try write("sample.config", "[test]\nvalue = original\n")
+        let command = ["config", "--file", config.path, "test.value"]
+        XCTAssertEqual(Git.run(command, in: root), Data("original\n".utf8))
+        XCTAssertNil(Git.run(command + ["changed"], in: root))
+        XCTAssertEqual(Git.run(command, in: root), Data("original\n".utf8))
+    }
+
     func testCancellingHistoryStopsItsProcessAndPreventsFurtherCommands() throws {
         let request = Git.Request()
         let process = Process()

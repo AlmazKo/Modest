@@ -72,10 +72,10 @@ struct SaveRequest: Sendable {
 
     struct Prepared: Sendable {
         let request: SaveRequest
-        let temporary: URL
+        let temporary: DocumentFile.Staged
 
         func remove() {
-            let folder = temporary.deletingLastPathComponent()
+            let folder = temporary.url.deletingLastPathComponent()
             DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: folder) }
         }
     }
@@ -83,7 +83,8 @@ struct SaveRequest: Sendable {
     func prepare() async -> Prepared? {
         await Task.detached(priority: .utility) { () -> Prepared? in
             guard stamp.links == 1, let target = stamp.destination(for: url) else { return nil }
-            guard let temporary = try? lines.stage(for: target, as: encoding, crlf: crlf) else { return nil }
+            guard stamp.verifiesContents(of: target),
+                  let temporary = try? lines.stage(for: target, as: encoding, crlf: crlf) else { return nil }
             return Prepared(request: self, temporary: temporary)
         }.value
     }
@@ -104,25 +105,24 @@ extension Doc {
               ObjectIdentifier(editor.buffer) == request.bufferID, editor.buffer.edits == request.edits,
               editor.buffer.crlf == request.crlf else { return false }
         do {
-            try DocumentFile.publish(file.temporary, to: url, replacing: request.stamp)
+            onDisk = try DocumentFile.publish(file.temporary, to: url, replacing: request.stamp)
         } catch { return false }
-        finishSave(url)
+        finishSave()
         return true
     }
 
     /// Closing a tab must finish saving before the tab can go away.
     func saveIfUnchanged() -> Bool {
         guard editor.isDirty, loading == nil, !editor.readOnly, let url,
-              let now = Stamp(url), now.links == 1, now == onDisk else { return false }
+              let onDisk, onDisk.links == 1, onDisk == Stamp(url), onDisk.verifiesContents(of: url) else { return false }
         do {
-            try DocumentFile.save(editor.buffer, as: encoding, to: url, replacing: now)
+            self.onDisk = try DocumentFile.save(editor.buffer, as: encoding, to: url, replacing: onDisk)
         } catch { return false }
-        finishSave(url)
+        finishSave()
         return true
     }
 
-    private func finishSave(_ url: URL) {
-        onDisk = Stamp(url)
+    private func finishSave() {
         declined = nil
         editor.markSaved()
     }

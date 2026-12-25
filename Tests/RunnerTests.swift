@@ -35,6 +35,8 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(Runner.command(for: file("task.py"), firstLine: "#!/usr/bin/env ruby"), "/usr/bin/env ruby ./'task.py'")
         XCTAssertEqual(Runner.command(for: file("plain"), firstLine: "#! /bin/bash -e "), "/bin/bash -e ./'plain'")
         XCTAssertNil(Runner.command(for: file("empty"), firstLine: "#!"))
+        XCTAssertNil(Runner.command(for: file("unsafe"), firstLine: "#!/bin/sh; echo"))
+        XCTAssertNil(Runner.command(for: file("relative"), firstLine: "#!./local"))
     }
 
     func testAnExecutableFileWithAShebangIsRunItself() {
@@ -101,11 +103,17 @@ final class RunnerTests: XCTestCase {
 
     func testTheCommandFileGoesToTheFolderAndRunsTheCommandInTheUsersShell() throws {
         let place = folder.appendingPathComponent("it's here", isDirectory: true)
-        let script = try XCTUnwrap(Runner.script("npm run 'dev'", in: place, named: "modest-runner-test"))
+        let script = try XCTUnwrap(Runner.script("npm run 'dev'", in: place))
         defer { try? FileManager.default.removeItem(at: script) }
         let text = try String(contentsOf: script, encoding: .utf8)
-        XCTAssertEqual(text, "#!/bin/sh\ncd '\(folder.path)/it'\\''s here' || exit\nexec \"${SHELL:-/bin/zsh}\" -l -i -c 'npm run '\\''dev'\\'''\n")
+        XCTAssertEqual(text, "#!/bin/sh\n/bin/unlink \"$0\"\ncd '\(folder.path)/it'\\''s here' || exit\nexec \"${SHELL:-/bin/zsh}\" -l -i -c 'npm run '\\''dev'\\'''\n")
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: script.path))
         XCTAssertEqual(script.pathExtension, "command")
+        let second = try XCTUnwrap(Runner.script("make", in: place))
+        defer { try? FileManager.default.removeItem(at: second) }
+        XCTAssertEqual(second.deletingLastPathComponent(), script.deletingLastPathComponent())
+        XCTAssertNotEqual(script, second)
+        let attributes = try FileManager.default.attributesOfItem(atPath: script.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o700)
     }
 }

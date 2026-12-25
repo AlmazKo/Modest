@@ -1,8 +1,7 @@
 import AppKit
 
-/// How a table is set, wherever one is shown: a CSV file's (`SheetCanvas`) and one in a Markdown page
-/// (`PageCanvas`). Its measures, its grounds and lines, and how a cell's text is cut to its column are here, so the
-/// two cannot come to look unlike.
+/// How a table is set, wherever one is shown: a CSV file's (`GridCanvas`) and one in a Markdown page
+/// (`PageCanvas`). Shared measurements, backgrounds and rules.
 struct TableLook {
     let scale: CGFloat
     let cellH: Int
@@ -26,17 +25,4 @@ struct TableLook {
     /// The hairlines between the cells, and the firmer one under the names.
     var rule: UInt32 { theme.fg & 0x00FF_FFFF | 0x22 << 24 }
     var headRule: UInt32 { theme.fg & 0x00FF_FFFF | 0x38 << 24 }
-
-    /// How many of a cell's characters stay when it is too long for its column — the rest gives way to an ellipsis,
-    /// which takes a cell itself. `widths`: the cells each character takes; nil — all of it fits.
-    static func kept(_ widths: some Collection<Int>, room: Int) -> (count: Int, cells: Int)? {
-        guard widths.reduce(0, +) > room else { return nil }
-        var kept = 0, n = 0
-        for w in widths {
-            guard kept + w <= room - 1 else { break }
-            kept += w
-            n += 1
-        }
-        return (n, kept)
-    }
 }

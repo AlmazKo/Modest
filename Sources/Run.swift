@@ -16,8 +16,11 @@ enum Runner {
         let file = "./" + quoted(url.lastPathComponent)
         if firstLine.hasPrefix("#!") {
             if FileManager.default.isExecutableFile(atPath: url.path) { return file }
-            let named = firstLine.dropFirst(2).trimmingCharacters(in: .whitespaces)
-            return named.isEmpty ? nil : named + " " + file
+            let words = firstLine.dropFirst(2).split { $0 == " " || $0 == "\t" }
+            guard words.first?.hasPrefix("/") == true, words.allSatisfy({ word in
+                word.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_./+-=".contains($0)) }
+            }) else { return nil }
+            return words.joined(separator: " ") + " " + file
         }
         return interpreters[url.pathExtension.lowercased()].map { $0 + " " + file }
     }
@@ -37,7 +40,7 @@ enum Runner {
             // JSON read into a dictionary forgets the order: it is taken from where each name stands in the text.
             let from = text.range(of: "\"scripts\"")?.upperBound ?? text.startIndex
             func place(_ key: String) -> String.Index { text.range(of: "\"" + key + "\"", range: from..<text.endIndex)?.lowerBound ?? text.endIndex }
-            return scripts.keys.sorted { place($0) < place($1) }.map { Target(name: $0, detail: scripts[$0] as? String, command: manager + " run " + quoted($0)) }
+            return scripts.keys.filter { !$0.hasPrefix("-") && !$0.utf8.contains(0) }.sorted { place($0) < place($1) }.map { Target(name: $0, detail: scripts[$0] as? String, command: manager + " run " + quoted($0)) }
         }
         if ["Makefile", "makefile", "GNUmakefile"].contains(name) {
             var seen = Set<String>(), found = [Target]()
@@ -81,20 +84,30 @@ enum Runner {
 
     /// Every terminal opens a `.command` file by running it in a new window: so the command goes into one. It
     /// starts the user's own shell as a terminal would — the script finds the same PATH there as typed by hand.
-    static func launch(_ command: String, in folder: URL, named name: String) {
-        guard let terminal = terminal(), let file = script(command, in: folder, named: name) else { NSSound.beep(); return }
+    static func launch(_ command: String, in folder: URL) {
+        guard let terminal = terminal(), let file = script(command, in: folder) else { NSSound.beep(); return }
         NSWorkspace.shared.open([file], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    static func script(_ command: String, in folder: URL, named name: String) -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("modest-run", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let file = dir.appendingPathComponent(name + ".command")
-        let text = "#!/bin/sh\ncd \(quoted(folder.path)) || exit\nexec \"${SHELL:-/bin/zsh}\" -l -i -c \(quoted(command))\n"
+    static func script(_ command: String, in folder: URL) -> URL? {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("modest-" + UUID().uuidString + ".command")
+        let text = """
+        #!/bin/sh
+        /bin/unlink "$0"
+        cd \(quoted(folder.path)) || exit
+        exec "${SHELL:-/bin/zsh}" -l -i -c \(quoted(command))
+
+        """
+        let fd = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o700)
+        guard fd >= 0 else { return nil }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
-            try text.write(to: file, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
-        } catch { return nil }
+            try output.write(contentsOf: Data(text.utf8))
+            try output.close()
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
         return file
     }
 }

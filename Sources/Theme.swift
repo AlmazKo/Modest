@@ -20,11 +20,14 @@ struct Theme {
     var matchedTag: UInt32            // the names of a tag at the caret and of its partner; the brace's colour where IDEA's is not known
     var error: UInt32                 // the wave under a syntax error and its mark on the right edge
     var link: UInt32                  // a name under the pointer that ⌘-click would follow
+    var gridLine, foldedText: UInt32
     var kinds: [UInt32]   // indexed by Kind
 
     init(bg: UInt32, fg: UInt32, lineNumber: UInt32, currentLine: UInt32, selection: UInt32, cursor: UInt32,
          key: UInt32, string: UInt32, number: UInt32, keyword: UInt32, comment: UInt32, meta: UInt32, yamlKey: UInt32,
-         search: UInt32, modified: UInt32, added: UInt32, function: UInt32, type: UInt32, constant: UInt32, brace: UInt32, tag: UInt32? = nil, error: UInt32, link: UInt32) {
+         search: UInt32, modified: UInt32, added: UInt32, function: UInt32, type: UInt32, constant: UInt32, brace: UInt32, tag: UInt32? = nil, error: UInt32, link: UInt32,
+         gridLine: UInt32, foldedText: UInt32) {
+        self.gridLine = rgb(gridLine); self.foldedText = rgb(foldedText)
         self.error = rgb(error); self.link = rgb(link)
         matchedBrace = rgb(brace); guide = rgb(lineNumber, 150); matchedTag = rgb(tag ?? brace)
         searchMatch = rgb(search); self.modified = rgb(modified); self.added = rgb(added)
@@ -34,7 +37,7 @@ struct Theme {
                  // heading, strong, emphasis, strongEmphasis, code, strike, link, marker, quote, codeBlock
                  keyword, fg, fg, fg, fg, comment, number, comment, comment, fg,
                  function, type, constant,
-                 key].map { rgb($0) }   // codeInfo
+                 key, function].map { rgb($0) }   // codeInfo, builtinType
     }
 
     var background: NSColor {
@@ -56,22 +59,28 @@ struct Theme {
 
     static let ideaLight = Theme(bg: 0xFFFFFF, fg: 0x080808, lineNumber: 0xAEB3C2, currentLine: 0xF5F8FE, selection: 0xA6D2FF, cursor: 0x000000,
                                  key: 0x871094, string: 0x067D17, number: 0x1750EB, keyword: 0x0033B3, comment: 0x8C8C8C, meta: 0x9E880D, yamlKey: 0x0033B3,
-                                 search: 0xFCD47E, modified: 0x6DA1E3, added: 0x55A76A, function: 0x00627A, type: 0x080808, constant: 0x871094, brace: 0x93D9D9, tag: 0xEDEBFC, error: 0xE5453D, link: 0x2470B3)
+                                 search: 0xFCD47E, modified: 0x6DA1E3, added: 0x55A76A, function: 0x00627A, type: 0x080808, constant: 0x871094, brace: 0x93D9D9, tag: 0xEDEBFC, error: 0xE5453D, link: 0x2470B3,
+                                 gridLine: 0xEBECF0, foldedText: 0x414D41)
     static let ideaDark = Theme(bg: 0x1E1F22, fg: 0xBCBEC4, lineNumber: 0x4B5059, currentLine: 0x26282E, selection: 0x214283, cursor: 0xCED0D6,
                                 key: 0xC77DBB, string: 0x6AAB73, number: 0x2AACB8, keyword: 0xCF8E6D, comment: 0x7A7E85, meta: 0xB3AE60, yamlKey: 0xCF8E6D,
-                                search: 0x2D543F, modified: 0x375FAD, added: 0x549159, function: 0x56A8F5, type: 0xBCBEC4, constant: 0xC77DBB, brace: 0x43454A, tag: 0x454846, error: 0xFA6675, link: 0x548AF7)
+                                search: 0x2D543F, modified: 0x375FAD, added: 0x549159, function: 0x56A8F5, type: 0xBCBEC4, constant: 0xC77DBB, brace: 0x43454A, tag: 0x454846, error: 0xFA6675, link: 0x548AF7,
+                                gridLine: 0x313438, foldedText: 0x868991)
     static let classicLight = Theme(bg: 0xFFFFFF, fg: 0x000000, lineNumber: 0x999999, currentLine: 0xFFFAE3, selection: 0xA9D2FF, cursor: 0x000000,
                                     key: 0x660E7A, string: 0x008000, number: 0x0000FF, keyword: 0x000080, comment: 0x808080, meta: 0x808000, yamlKey: 0x000080,
-                                    search: 0xFFDD77, modified: 0x6897BB, added: 0x629755, function: 0x000000, type: 0x000080, constant: 0x660E7A, brace: 0x99CCFF, error: 0xCC0000, link: 0x0000FF)
+                                    search: 0xFFDD77, modified: 0x6897BB, added: 0x629755, function: 0x000000, type: 0x000080, constant: 0x660E7A, brace: 0x99CCFF, error: 0xCC0000, link: 0x0000FF,
+                                    gridLine: 0xE6E6E6, foldedText: 0x666666)
     static let darcula = Theme(bg: 0x2B2B2B, fg: 0xA9B7C6, lineNumber: 0x808080, currentLine: 0x323232, selection: 0x214283, cursor: 0xBBBBBB,
                                key: 0x9876AA, string: 0x6A8759, number: 0x6897BB, keyword: 0xCC7832, comment: 0x808080, meta: 0xBBB529, yamlKey: 0xCC7832,
-                               search: 0x32593D, modified: 0x467CDA, added: 0x629755, function: 0xFFC66D, type: 0xA9B7C6, constant: 0x9876AA, brace: 0x3B514D, error: 0xFF6B68, link: 0x589DF6)
+                               search: 0x32593D, modified: 0x467CDA, added: 0x629755, function: 0xFFC66D, type: 0xA9B7C6, constant: 0x9876AA, brace: 0x3B514D, error: 0xFF6B68, link: 0x589DF6,
+                               gridLine: 0x373737, foldedText: 0x8C8C8C)
     static let githubLight = Theme(bg: 0xFFFFFF, fg: 0x1F2328, lineNumber: 0x8C959F, currentLine: 0xF6F8FA, selection: 0xBBDFFF, cursor: 0x1F2328,
                                    key: 0x0550AE, string: 0x0A3069, number: 0x0550AE, keyword: 0x0550AE, comment: 0x6E7781, meta: 0x953800, yamlKey: 0x116329,
-                                   search: 0xFFEFAE, modified: 0x9A6700, added: 0x1A7F37, function: 0x8250DF, type: 0x953800, constant: 0x0550AE, brace: 0xB6E3C3, error: 0xCF222E, link: 0x0969DA)
+                                   search: 0xFFEFAE, modified: 0x9A6700, added: 0x1A7F37, function: 0x8250DF, type: 0x953800, constant: 0x0550AE, brace: 0xB6E3C3, error: 0xCF222E, link: 0x0969DA,
+                                   gridLine: 0xD1D9E0, foldedText: 0x59636E)
     static let githubDark = Theme(bg: 0x0D1117, fg: 0xE6EDF3, lineNumber: 0x6E7681, currentLine: 0x161B22, selection: 0x264F78, cursor: 0xE6EDF3,
                                   key: 0x79C0FF, string: 0xA5D6FF, number: 0x79C0FF, keyword: 0x79C0FF, comment: 0x8B949E, meta: 0xFFA657, yamlKey: 0x7EE787,
-                                  search: 0x5A4410, modified: 0xD29922, added: 0x3FB950, function: 0xD2A8FF, type: 0xFFA657, constant: 0x79C0FF, brace: 0x2B5A3C, error: 0xF85149, link: 0x4493F8)
+                                  search: 0x5A4410, modified: 0xD29922, added: 0x3FB950, function: 0xD2A8FF, type: 0xFFA657, constant: 0x79C0FF, brace: 0x2B5A3C, error: 0xF85149, link: 0x4493F8,
+                                  gridLine: 0x3D444D, foldedText: 0x9198A1)
 }
 
 enum Settings {
@@ -90,8 +99,10 @@ enum Settings {
         }
     }
 
+    static var savedAppearance: Appearance { Appearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .system }
+
     @MainActor static var appearance: Appearance {
-        get { Appearance(rawValue: d.string(forKey: "appearance") ?? "") ?? .system }
+        get { savedAppearance }
         set {
             d.set(newValue.rawValue, forKey: "appearance")
             newValue.apply()
@@ -142,21 +153,28 @@ enum Settings {
         get { d.bool(forKey: "ligatures") }
         set { d.set(newValue, forKey: "ligatures"); notify() }
     }
+
+    private static func points(_ size: Double, in range: ClosedRange<Int>) -> Double {
+        let clamped = min(max(size, Double(range.lowerBound)), Double(range.upperBound))
+        return (clamped * 10).rounded() / 10
+    }
+
+    static let fontSizes = 8...48
     static var fontSize: CGFloat {
-        get { let s = d.double(forKey: "fontSize"); return s > 0 ? s : 12 }
-        set { d.set(Double(min(max(newValue, 8), 48)), forKey: "fontSize"); notify() }
+        get { let s = d.double(forKey: "fontSize"); return s > 0 ? points(s, in: fontSizes) : 12 }
+        set { d.set(points(newValue, in: fontSizes), forKey: "fontSize"); notify() }
     }
 
     /// The size of the text of a Markdown page: its base, which the headings and the code on the page are set from.
     /// Its own setting — prose in a proportional face wants to be larger than code in a fixed one.
     static let pageSizes = 11...24
     static var pageSize: CGFloat {
-        get { let s = d.double(forKey: "pageSize"); return s > 0 ? min(max(s, 11), 24) : 15 }
-        set { d.set(Double(min(max(newValue, 11), 24)), forKey: "pageSize"); notify() }
+        get { let s = d.double(forKey: "pageSize"); return s > 0 ? points(s, in: pageSizes) : 15 }
+        set { d.set(points(newValue, in: pageSizes), forKey: "pageSize"); notify() }
     }
 
     /// Line height as a multiple of the font's own; 1.2 is IDEA's default, ours is 1.1.
-    static let lineSpacings: [Double] = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2.0]
+    static let lineSpacings = 1...3
     static var lineSpacing: Double {
         get { let s = d.double(forKey: "lineSpacing"); return s >= 1 && s <= 3 ? s : 1.1 }
         set { d.set(newValue, forKey: "lineSpacing"); notify() }
@@ -193,12 +211,12 @@ enum Settings {
         get { d.bool(forKey: "statusBar") }
         set { d.set(newValue, forKey: "statusBar"); notify() }
     }
-    static let treeSizes = 11...18
-    static var treeSize: Int {
-        get { let size = d.integer(forKey: "treeSize"); return treeSizes.contains(size) ? size : 13 }
-        set { d.set(newValue, forKey: "treeSize"); notify() }
+    static let treeSizes = 8...18
+    static var treeSize: CGFloat {
+        get { let s = d.double(forKey: "treeSize"); return s > 0 ? points(s, in: treeSizes) : 13 }
+        set { d.set(points(newValue, in: treeSizes), forKey: "treeSize"); notify() }
     }
-    static let treeSpacings = [4, 6, 8, 10]
+    static let treeSpacings = 2...10
     static var treeSpacing: Int {
         get { let gap = d.integer(forKey: "treeSpacing"); return treeSpacings.contains(gap) ? gap : 6 }
         set { d.set(newValue, forKey: "treeSpacing"); notify() }

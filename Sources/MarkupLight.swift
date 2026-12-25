@@ -50,6 +50,11 @@ struct MarkupLight: Sendable {
 
     init(html: Bool) { self.html = html }
 
+    static func colorXML(_ units: [UInt16], into colors: UnsafeMutablePointer<UInt8>) {
+        var state = State()
+        units.withUnsafeBufferPointer { MarkupLight(html: false).lex($0, 0, &state, colors) { _ in } }
+    }
+
     /// Rescan changed blocks until the incoming lexer state matches again.
     /// A line insertion or deletion shifts subsequent block boundaries.
     func updated(_ lines: TextLines, from first: Int, through last: Int) -> Self? {

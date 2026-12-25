@@ -93,7 +93,7 @@ import AppKit
         window.minSize = NSSize(width: 560, height: 240)
         if let file {
             url = file.url
-            onDisk = Stamp(file.url)
+            onDisk = file.stamp
             doc.encoding = file.encoding
             editor.load(file.buffer, language: file.language, partial: file.rest != nil, prepared: file.tree)
             editor.readOnly = !file.exact
@@ -158,10 +158,19 @@ import AppKit
                         resume()
                         return
                     }
-                    if step == "wait:branch" || step == "wait:history" || step == "wait:patch" || step == "wait:comparison" || step == "wait:pictureinfo" || step == "wait:split" {
+                    if step == "expect:loading" {
+                        guard loading != nil else { exit(2) }
+                        continue
+                    }
+                    if step == "wait:loaded" || step == "wait:sort" || step == "wait:db" || step == "wait:font" || step == "wait:html" || step == "wait:branch" || step == "wait:history" || step == "wait:patch" || step == "wait:comparison" || step == "wait:pictureinfo" || step == "wait:split" {
                         let deadline = ProcessInfo.processInfo.systemUptime + 5
                         @MainActor func resume() {
                             let ready = switch step {
+                            case "wait:loaded": self.loading == nil
+                            case "wait:sort": self.sheet?.sorting == false
+                            case "wait:db": self.databaseView?.ready == true
+                            case "wait:font": self.fontPreview?.loading == false
+                            case "wait:html": self.html?.ready == true
                             case "wait:branch": self.tree?.branch != nil
                             case "wait:history": self.commitHistory?.loading == false
                             case "wait:split": self.review?.split != nil
@@ -344,14 +353,35 @@ import AppKit
                 } else if step.hasPrefix("cell:") {   // "cell:2:3:text": the table's row 2, column 3 becomes that
                     let p = step.dropFirst(5).split(separator: ":", maxSplits: 2).map(String.init)
                     if p.count == 3, let r = Int(p[0]), let c = Int(p[1]) { sheet?.set(row: r - 1, column: c - 1, to: p[2]) }
-                } else if step.hasPrefix("tableformat:") {
-                    let name = String(step.dropFirst(12))
-                    if let menu = find?.tableFormatItem.onMenu?(), let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == name }) {
+                } else if step.hasPrefix("tableformat:") || step.hasPrefix("htmloption:") {
+                    let name = String(step.drop(while: { $0 != ":" }).dropFirst())
+                    let item = step.hasPrefix("htmloption:") ? find?.htmlOptionsItem : find?.tableFormatItem
+                    if let menu = item?.onMenu?(), let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == name }) {
                         menu.performActionForItem(at: index)
                     }
                 } else if step.hasPrefix("tablesort:") {   // a click on that column's header (0: the line numbers)
-                    sheet?.sort(column: (Int(step.dropFirst(10)) ?? 1) - 1)
+                    let parts = step.split(separator: ":")
+                    guard parts.count > 1, let column = Int(parts[1]), let sheet else { return }
+                    if column == 0 { sheet.unsorted() }
+                    else if (1...sheet.columns).contains(column) { sheet.sort(column: column - 1, extending: parts.last == "+") }
+                } else if step.hasPrefix("font:") {
+                    let key = String(step.dropFirst(5))
+                    if key == "end" { fontPreview?.moveToEndOfDocument(nil); return }
+                    if key.hasPrefix("sample:"), let field = root.noticeField, window.makeFirstResponder(field),
+                       let input = field.currentEditor() as? NSTextView {
+                        input.selectAll(nil)
+                        let text = String(key.dropFirst(7))
+                        if text.isEmpty { input.deleteBackward(nil) } else { input.insertText(text, replacementRange: input.selectedRange()) }
+                        return
+                    }
+                    if let item = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "fontPreview" }) as? DiscItem,
+                       let menu = item.onMenu?() {
+                        for sub in [menu] + menu.items.compactMap(\.submenu) {
+                            if let i = sub.items.firstIndex(where: { $0.identifier?.rawValue == key }) { sub.performActionForItem(at: i); break }
+                        }
+                    }
                 } else if step.hasPrefix("model:") { model?.debug(String(step.dropFirst(6)))
+                } else if step.hasPrefix("db:") { databaseView?.debug(String(step.dropFirst(3)))
                 } else if step.hasPrefix("picture:") { picture?.debug(String(step.dropFirst(8)))   // "picture:in", "out", "actual", "fit", "chess", "grid", "zoom:800", "pan:40:0"
                 } else if step.hasPrefix("pageline:") { page?.canvas.debugScroll(toLine: (Int(step.dropFirst(9)) ?? 1) - 1)   // the page scrolled to what that line of the file became
                 } else if step.hasPrefix("pageselect:") {   // "pageselect:2:0:4:9": from row 2's first character to row 4's tenth; "pageselect:all"
@@ -359,7 +389,7 @@ import AppKit
                     if p.count == 4 { page?.canvas.debugSelect((p[0] - 1, p[1]), (p[2] - 1, p[3])) } else { page?.canvas.selectAll(nil) }
                 } else if step.hasPrefix("pagelink:") { page?.canvas.debugFollow((Int(step.dropFirst(9)) ?? 1) - 1)        // the n-th link of the page followed
                 } else if step.hasPrefix("tablebar:") { sheet?.canvas.debugDragBar(to: (Double(step.dropFirst(9)) ?? 50) / 100)   // "tablebar:50": the scroll bar dragged to the track's middle
-                } else if step.hasPrefix("tablescroll:") { sheet?.canvas.debugScroll(toRow: (Int(step.dropFirst(12)) ?? 1) - 1)
+                } else if step.hasPrefix("tablescroll:") { sheet?.canvas.scroll(toRow: (Int(step.dropFirst(12)) ?? 1) - 1)
                 } else if step.hasPrefix("tablecol:") {   // "tablecol:insert:2", "delete:2", "hide:2", "show", "rename:2:name", "header:off"
                     let p = step.dropFirst(9).split(separator: ":", maxSplits: 2).map(String.init), c = (p.count > 1 ? Int(p[1]) ?? 1 : 1) - 1
                     switch p.first {
@@ -419,11 +449,11 @@ import AppKit
             finishSearch(replace: env["MODEST_REPLACE"] == "all")
             }
             @MainActor func finishSearch(replace: Bool) {
-            if editor.searching || page?.canvas.searching == true || (env["MODEST_DUMP"] != nil && projectSearch.isSearchingText) {
+            if editor.searching || previewFindTarget?.searching == true || (env["MODEST_DUMP"] != nil && projectSearch.isSearchingText) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { finishSearch(replace: replace) }
                 return
             }
-            if replace && page == nil { editor.replaceAll(with: "REPLACED"); finishSearch(replace: false); return }
+            if replace && previewFindTarget == nil { editor.replaceAll(with: "REPLACED"); finishSearch(replace: false); return }
             if env["MODEST_SETTINGS"] != nil {
                 showSettings(nil)
                 if let row = env["MODEST_SETTINGS_ROW"].flatMap({ Int($0) }) { SettingsWindowController.shared.selectRow(row) }
@@ -447,13 +477,16 @@ import AppKit
                     if let image = page?.canvas.snapshot() {   // the page a Markdown file is shown as
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".page.png"))
                     }
+                    if let image = fontPreview?.snapshot() {
+                        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".font.png"))
+                    }
                     if let image = model?.snapshot() {
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".model.png"))
                     }
                     if let image = picture?.snapshot() {   // a picture file, as it is shown
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".picture.png"))
                     }
-                    if let image = sheet?.canvas.snapshot() {   // the table a CSV file is shown as: the same renderer, its own layer
+                    if let image = (sheet?.canvas ?? databaseView?.canvas)?.snapshot() {   // the table a CSV file is shown as: the same renderer, its own layer
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + ".table.png"))
                     }
                     if projectSearch.isShown {
@@ -469,10 +502,12 @@ import AppKit
                     case .plain: languageName = "plain"
                     case .markdown: languageName = "markdown"
                     case .light(let code): languageName = code.rawValue + "-light"
+                    case .lexical(let dialect): languageName = dialect.rawValue + "-light"
                     case .code(let code): languageName = code.rawValue
                     }
-                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@page \(page?.summary ?? "off")\n@model \(model?.summary ?? "off")\n@picture \(picture?.summary ?? "off")\(picture.map { "\n@info " + (find?.pictureInfoShown == true ? "shown " : "") + PictureInfo.summary(PictureInfo.read($0.url)) } ?? "")\n@render \(find?.renderItem.isHidden == false ? "button" : "no button")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
-                    var menu = ""
+                    let text = String(decoding: editor.buffer.data(), as: UTF8.self) + "\n@caret \(editor.caret.line + 1):\(editor.caret.col + 1) selection \(editor.selectedText ?? "")\n@carets \(editor.caretSummary)\n@changes \(editor.changeSummary)\n@errors \(editor.errorSummary)\n@folds \(editor.foldSummary)\n@language \(languageName)\n@link \(editor.linkSummary)\n@colors \(editor.swatchSummary)\n@find \(find?.summary ?? "off")\n@guide \(editor.guideSummary)\n@pair \(editor.pairSummary)\n@peek \(editor.peekSummary)\n@table \(sheet?.summary ?? "off")\n@html \(html.map { $0.ready ? ($0.title ?? "ready") : "loading" } ?? "off")\n@page \(page?.summary ?? "off")\n@model \(model?.summary ?? "off")\n@picture \(picture?.summary ?? "off")\(picture.map { "\n@info " + (find?.pictureInfoShown == true ? "shown " : "") + PictureInfo.summary(PictureInfo.read($0.url)) } ?? "")\n@render \(find?.renderItem.isHidden == false ? "button" : "no button")\n@run \(runCommand.map { "[" + $0 + "]" } ?? "no")\(find?.runItem.isHidden == false ? " button" : "")\(runTargets.isEmpty ? "" : " targets: " + runTargets.map { $0.name + " = " + $0.command }.joined(separator: " | "))\(ran.map { " ran in " + $0 } ?? "")\n" + ((root.notice as? VacantView).map { "@vacant \($0.text)\n" } ?? "") + ((root.notice as? WelcomeView).map { "@welcome \($0.summary)\n" } ?? "") + ((root.notice as? NoticeView).map { "@notice \($0.url.lastPathComponent): \($0.reason)\n" } ?? "")
+                    var menu = "@font \(fontPreview?.summary ?? "off")\n"
+                    if let databaseView { menu += "@database \(databaseView.summary)\n" }
                     for item in NSApp.mainMenu?.item(withTitle: String(localized: .menuFile))?.submenu?.items ?? [] where !item.isSeparatorItem {
                         let s = Shortcut.display(key: item.keyEquivalent, modifiers: item.keyEquivalentModifierMask)
                         menu += "@menu File > \(item.title) \(item.keyEquivalent.isEmpty ? "" : s)\n"
@@ -565,10 +600,11 @@ import AppKit
         }
         d.editor.onChange = { [weak self, weak d] in
             guard let self, let d else { return }
+            if d.htmlOptions.javaScript { d.htmlOptions.javaScript = false }
             if d.editor.isDirty { d.preview = false; self.idleSave.schedule() }   // an edited file keeps its tab
             if d === self.doc, self.sheet?.editor === d.editor { self.sheet?.changed() }
             if d === self.doc, self.page?.editor === d.editor { self.page?.changed() }
-            if d === self.doc, self.model != nil, d.refused == nil { self.showSheet() }
+            if d === self.doc, self.model != nil || self.html != nil, d.refused == nil { self.showSheet() }
             if d === self.doc, self.sheet?.editor === d.editor || self.page?.editor === d.editor { _ = self.textIsShown() }
             if d === self.doc { self.window.isDocumentEdited = d.editor.isDirty; self.updateStatus() }   // (the lines counted there)
             // Every keystroke comes here; the tabs change only when the file turns dirty, clean or permanent.
@@ -613,7 +649,7 @@ import AppKit
     private func attachToolbar() {
         let find = FindToolbar(editor: editor)
         self.find = find
-        find.showPage(page?.canvas)
+        find.showPage(previewFindTarget)
         find.scopesMenu.delegate = self
         refreshScopes()
         find.tabs.onSelect = { [weak self] in self?.selectTab($0) }
@@ -624,6 +660,7 @@ import AppKit
         find.outlineItem.target = self
         find.outlineItem.isHidden = editor.highlighter.language != .markdown
         find.renderItem.target = self
+        find.htmlMode = doc.htmlMode
         find.rendersModel = editor.rendersModel
         find.runItem.target = self
         find.tableFormatItem.onMenu = { [weak self] in self?.sheet?.formatMenu() }
@@ -637,6 +674,7 @@ import AppKit
         window.toolbarStyle = .unifiedCompact   // the lower of the two heights the system has for a bar that shares the title's row
         window.toolbar = find.toolbar
         find.showModel(model)
+        if let fontPreview { find.showFont(fontPreview) }
         window.setFrame(frame, display: false)   // AppKit grows the window to keep the content size; keep the frame instead
         UserDefaults.standard.set(Double(max(0, before - window.contentLayoutRect.height)), forKey: "toolbarInset")
         root.topInset = 0
@@ -745,7 +783,7 @@ import AppKit
         if let place = State.shared.place(of: url.path) { (d ?? doc).editor.restore(line: place.line, column: place.column, top: place.top) }
     }
 
-    func applicationWillTerminate(_ notification: Notification) { remember(); State.flush() }
+    func applicationWillTerminate(_ notification: Notification) { databaseView?.close(); remember(); State.flush() }
     func applicationDidResignActive(_ notification: Notification) { remember(); autosaveAll() }
 
     // MARK: Autosave
@@ -800,7 +838,10 @@ import AppKit
     /// What running the file on screen comes to (see `Runner.command`); nil — it is no script, or not on disk yet.
     private var runCommand: String? {
         guard refused == nil, let url else { return nil }
-        return Runner.command(for: url, firstLine: editor.buffer.lines.isEmpty ? "" : String(utf16CodeUnits: editor.buffer.lines[0], count: min(editor.buffer.lines[0].count, 200)))
+        let lines = editor.buffer.lines
+        let first = lines.isEmpty ? [] : lines[0]
+        if first.count > 200 && first.starts(with: [35, 33]) { return nil }
+        return Runner.command(for: url, firstLine: String(decoding: first.prefix(200), as: UTF16.self))
     }
 
     /// The scripts of package.json, the targets of a Makefile: what the file on screen lists to run, as it reads now.
@@ -838,15 +879,15 @@ import AppKit
         if editor.isDirty, !save() { return }   // the command reads the file from disk
         let targets = runTargets
         guard let url, targets.indices.contains(index) else { NSSound.beep(); return }
-        launch(targets[index].command, for: url, named: targets[index].name)
+        launch(targets[index].command, for: url)
     }
 
-    private func launch(_ command: String, for url: URL, named name: String) {
+    private func launch(_ command: String, for url: URL) {
         if ProcessInfo.processInfo.environment["MODEST_DUMP"] != nil {   // a test opens no terminal: it says what it would have run
-            ran = "\(Runner.terminal()?.deletingPathExtension().lastPathComponent ?? "no terminal"): \(command) via \(Runner.script(command, in: url.deletingLastPathComponent(), named: name)?.path ?? "nothing")"
+            ran = "\(Runner.terminal()?.deletingPathExtension().lastPathComponent ?? "no terminal"): \(command) via \(Runner.script(command, in: url.deletingLastPathComponent())?.path ?? "nothing")"
             return
         }
-        Runner.launch(command, in: url.deletingLastPathComponent(), named: name)
+        Runner.launch(command, in: url.deletingLastPathComponent())
     }
 
     /// Saved first, as IDEA does: it is the file on disk that runs.
@@ -855,14 +896,18 @@ import AppKit
         guard runCommand != nil else { NSSound.beep(); return }
         if editor.isDirty, !save() { return }
         guard let url, let command = runCommand else { return }   // (saving may have made it another script)
-        launch(command, for: url, named: url.lastPathComponent)
+        launch(command, for: url)
     }
     private var ran: String?
 
     @objc func toggleRenderMarkdown(_ sender: Any?) {
         sheet?.endEditing(commit: true)
         let position = sheet?.sourcePosition
-        Settings.renderMarkdown.toggle()
+        if let mode = doc.htmlMode, editor.highlighter.language == .light(.html) || doc.htmlOverride != nil {
+            doc.htmlOverride = !mode
+        } else {
+            Settings.renderMarkdown.toggle()
+        }
         find?.showRendering()
         showSheet()
         if let position, sheet == nil { editor.jump(to: position) }
@@ -872,6 +917,13 @@ import AppKit
     /// The table a CSV or TSV file is shown as while "rendered" is on, in the editor's place.
     private var sheet: Sheet? { willSet { sheet?.remember() } }
     private var page: Page?   // a Markdown file shown as a page
+    private var html: HTMLPreview?
+    private var previewFindTarget: (any PreviewFindTarget)? {
+        if let html { return html }
+        return page?.canvas
+    }
+    private var databaseView: DatabaseView? { root.notice as? DatabaseView }
+    private var fontPreview: FontCanvas? { root.notice as? FontCanvas }
     private var model: ModelCanvas?
     private var picture: PictureCanvas?   // a picture file shown as the picture: in the notice's place, or — an SVG's — in the table's
     /// The text the table or the page was last read from: a buffer, and how many times it had been changed.
@@ -885,13 +937,42 @@ import AppKit
 
     @objc func addTableRow(_ sender: Any?) { sheet?.add(below: true); sheet?.focus() }
 
-    /// What stands in the editor's place while "rendering" is on: a CSV or TSV file's table, a Markdown file's page.
+    /// What stands in the editor's place while preview is on.
     private func showSheet() {
         defer {
-            if root.review == nil { find?.showPage(page?.canvas) }
+            if root.review == nil { find?.showPage(previewFindTarget) }
             find?.addRowItem.isHidden = sheet == nil
             find?.tableFormatItem.isHidden = sheet == nil
         }
+        let htmlMode = doc.htmlMode
+        find?.htmlMode = htmlMode
+        if htmlMode == true, loading == nil, let file = url {
+            sheet = nil; page = nil
+            if model != nil { model = nil; find?.showModel(nil) }
+            if picture != nil { picture = nil; find?.showPicture(nil) }
+            let unchanged = textIsShown()
+            if let html, html.file == file, html.options == doc.htmlOptions, root.table === html, unchanged { return }
+            html?.closePreview()
+            let made = HTMLPreview(file: file, lines: editor.buffer.lines, options: doc.htmlOptions, permission: doc.htmlPermission ?? .init())
+            made.onOptionsChange = { [weak self, weak made] options in
+                guard let self, let made, html === made, root.review == nil, made.file == doc.url else { return }
+                doc.htmlOptions = options
+                showSheet()
+            }
+            made.onFailure = { [weak self, weak made] in
+                guard let self, let made, html === made else { return }
+                doc.htmlOptions = .init()
+                doc.htmlOverride = false
+                showSheet()
+            }
+            html = made
+            editor.focusProxy = made
+            root.table = made
+            if window.firstResponder === editor { window.makeFirstResponder(made) }
+            updateStatus()
+            return
+        }
+        if let html { html.closePreview(); self.html = nil }
         let render = Settings.renderMarkdown && refused == nil
         // The importer reads the file independently of the editor's staged text load.
         if render, editor.rendersModel, let file = url, !doc.vacant {
@@ -924,6 +1005,7 @@ import AppKit
                 if let position { sheet?.follow(position, reveal: true) }
             }
             made.onCursor = { [weak self] in self?.updateStatus() }
+            made.onSortBusy = { [weak self] busy in self?.find?.tableFormatItem.setBusy(busy) }
             sheet = made
             _ = textIsShown()
             root.table = made.view
@@ -989,6 +1071,9 @@ import AppKit
             tree.onHistory = { [weak self] in self?.showCommits() }
             tree.onRoot = { [weak self] folder in self?.openTreeFolder(folder) }
             tree.onRename = { [weak self] old, new in self?.renamed(old, to: new) }
+            tree.hasDirtyDocument = { [weak self] path in
+                self?.docs.contains { $0.editor.isDirty && $0.containsFile(under: path) } == true
+            }
             tree.onDelete = { [weak self] gone in self?.deleted(gone) }
             tree.onBrowse = { [weak self, weak tree] file in
                 let opened = self?.open(file, preview: true) ?? false
@@ -1117,7 +1202,7 @@ import AppKit
         find?.editor = editor
         find?.showingDiff = false
         find?.showReviewPicture(nil)
-        find?.showPage(page?.canvas)
+        find?.showPage(previewFindTarget)
         tree?.deselectReviewFile()
     }
 
@@ -1202,7 +1287,8 @@ import AppKit
             if let to = moved(d.refused) { d.refused = to }
             if let to = moved(d.url) {
                 d.url = to
-                if !d.unread {
+                if d.loading != nil { d.loading = to }
+                if !d.unread && d.loading == nil {
                     // Keep the last read version. A move can also change the text.
                     d.editor.setLanguage(Language(url: to, lines: d.editor.buffer.lines))
                 }
@@ -1214,15 +1300,13 @@ import AppKit
         refreshGit()
     }
 
-    /// A file or folder went to the Trash from the tree. The tabs showing it, or anything in it, close with
-    /// it; the last tab cannot, and is left empty and untitled.
+    /// Keep unsaved documents open, including those behind a preview.
     private func deleted(_ gone: URL) {
-        func inside(_ u: URL?) -> Bool { u.map { $0.path == gone.path || $0.path.hasPrefix(gone.path + "/") } ?? false }
         let shown = doc
-        let closed = docs.filter { inside($0.shown) }
-        if docs.contains(where: { !inside($0.shown) }) {
-            docs.removeAll { inside($0.shown) }
-        } else {
+        let closed = docs.filter { $0.shouldCloseAfterTrash(gone) }
+        let ids = Set(closed.map(\.id))
+        docs.removeAll { ids.contains($0.id) }
+        if docs.isEmpty {
             let empty = Doc()
             wire(empty)
             docs = [empty]
@@ -1235,7 +1319,41 @@ import AppKit
 
     /// What stands in the editor's place: why a file is not shown, or that no file is open — or nothing, the editor itself.
     private func showNotice() {
-        if let file = doc.refused, doc.refusedModel {
+        let previousFont = fontPreview
+        defer { if previousFont !== fontPreview { find?.showFont(fontPreview) } }
+        if let file = doc.refused, doc.refusedDatabase {
+            if picture != nil { picture = nil; find?.showPicture(nil) }
+            if databaseView?.url != file {
+                let made = DatabaseView(url: file, pageSize: doc.databasePageSize)
+                made.onPageSize = { [weak doc] size in doc?.databasePageSize = size }
+                made.onCursor = { [weak self] in self?.updateStatus() }
+                root.notice = made
+                editor.focusProxy = made.canvas
+                DispatchQueue.main.async { [weak self, weak made] in
+                    guard let self, let made, let window = made.window, self.databaseView === made else { return }
+                    let holder = window.firstResponder
+                    if holder == nil || holder === window || holder === self.editor { window.makeFirstResponder(made.canvas) }
+                }
+            }
+        } else if let file = doc.refused, FontFile.handles(file), doc.refusedReason == String(localized: .fileNotText) {
+            if picture != nil { picture = nil; find?.showPicture(nil) }
+            if fontPreview?.url != file {
+                let made = FontCanvas(url: file)
+                made.onChange = { [weak self, weak made] in
+                    guard let self, let made, fontPreview === made else { return }
+                    root.noticeField = made.sampleField
+                    find?.showFont(made)
+                    updateStatus()
+                }
+                root.notice = made
+                editor.focusProxy = made
+                DispatchQueue.main.async { [weak self, weak made] in
+                    guard let self, let made, let window = made.window, self.fontPreview === made else { return }
+                    let holder = window.firstResponder
+                    if holder == nil || holder === window || holder === self.editor { window.makeFirstResponder(made) }
+                }
+            }
+        } else if let file = doc.refused, doc.refusedModel {
             if picture != nil { picture = nil; find?.showPicture(nil) }
             if (root.notice as? ModelCanvas)?.url != file { root.notice = showModel(file) }
         } else if let file = doc.refused, doc.refusedPicture {   // not text, but a picture: it is shown
@@ -1309,10 +1427,12 @@ import AppKit
 
 
     /// Says in the editor's place why `file` is not shown; nil takes the notice away.
-    private func refuse(_ file: URL?, because reason: String = "") {
+    private func refuse(_ file: URL?, because reason: String = "", database: Bool = false) {
         guard file != nil || refused != nil else { return }
+        if refused != file { doc.databasePageSize = nil }
         refused = file
         doc.refusedReason = reason
+        doc.refusedDatabase = database
         doc.refusedModel = file.map { ModelFile.handles($0) && reason == String(localized: .fileNotText) } ?? false
         doc.refusedPicture = file.map { PictureCanvas.handles($0) && reason == String(localized: .fileNotText) } ?? false
         showNotice()
@@ -1340,7 +1460,7 @@ import AppKit
             let table = render ? Delimited.separator(for: file, lines: decoded.buffer.lines).map { Delimited.Records(decoded.buffer.lines, Delimited($0)) } : nil
             DispatchQueue.main.async { [weak self, weak d] in
                 let whole = decoded.buffer
-                guard let self, let d, request == d.loadRequest, d.url == file else { return }   // another file was opened meanwhile
+                guard let self, let d, request == d.loadRequest, let file = d.url, d.loading == file else { return }   // another file was opened meanwhile
                 let untouched = d.editor.isUntouched
                 Trace.mark("whole file read, \(whole.lines.count) lines, indexed \(whole.lines.indexed)")
                 d.encoding = decoded.encoding
@@ -1519,7 +1639,15 @@ import AppKit
 
     /// What the status bar says about the tab on screen. Comes on every caret move: only cheap things here.
     private func updateStatus() {
-        guard let bar = root.status else { return }
+        guard let bar = root.status, sheet?.applying != true else { return }
+        if let grid = databaseView {
+            bar.show(total: grid.status, position: grid.positionStatus, encoding: String(localized: .gitReadOnly), warning: nil)
+            return
+        }
+        if let fontPreview {
+            bar.show(total: fontPreview.status, position: "", encoding: "", warning: nil)
+            return
+        }
         if let model, model.window != nil {
             bar.show(total: model.sizeStatus, position: model.zoomStatus, encoding: "", warning: nil)
             return
@@ -1558,7 +1686,7 @@ import AppKit
 
     /// The file on screen has a rendered view and a source to go between. A raster picture or a notice over the tab has not,
     /// whatever the document under it is.
-    private var offersRendering: Bool { refused == nil && editor.hasRendering }
+    private var offersRendering: Bool { refused == nil && (editor.hasRendering || doc.htmlMode != nil) }
 
     private func updateTitle() {
         tree?.branch = branch
@@ -1688,9 +1816,7 @@ import AppKit
         find?.editor = d.editor
         if d.unread, let u = d.url {
             d.unread = false
-            if let data = try? DocumentFile.read(u), FileEncoding.isText(data) {
-                read(u, data)
-            } else {
+            if (try? DocumentFile.snapshot(u)).map({ read(u, $0) }) != true {
                 d.url = nil
                 d.refused = u
                 d.refusedReason = String(localized: .fileUnreadable)
@@ -1766,20 +1892,24 @@ import AppKit
         return true
     }
 
-    /// Shows `data`, the bytes of the file at `u`, in the tab on screen.
+    /// Install the bytes and their version together after successful decoding.
     /// `forced`: the encoding the user chose (Reopen with Encoding); otherwise it is told from the bytes.
-    private func read(_ u: URL, _ data: Data, as forced: FileEncoding? = nil) {
+    @discardableResult
+    private func read(_ u: URL, _ snapshot: DocumentFile.Snapshot, as forced: FileEncoding? = nil) -> Bool {
+        let data = snapshot.data
         let again = u == url && !editor.isUntouched   // a reload keeps its place by itself
         // A large file shows its first megabyte at once; the rest is read off the main thread.
-        guard let (text, staged) = DocumentFile.first(of: data, as: forced, prefer: u == url ? doc.encoding : nil) else { return }
+        guard let (text, staged) = DocumentFile.first(of: data, as: forced, prefer: u == url ? doc.encoding : nil) else { return false }
+        doc.htmlOptions = .init()
         url = u
-        onDisk = Stamp(u); declined = nil
+        onDisk = snapshot.stamp; declined = nil
         doc.encoding = text.encoding
         editor.load(text.buffer, language: Language(url: u, lines: text.buffer.lines, bytes: data.count), partial: staged)
         editor.readOnly = !text.exact
         loading = nil; loadRequest += 1
         if staged { loadRest(of: u, data, as: forced) } else if !again { comeBack(to: u) }
         committed = nil
+        return true
     }
 
     /// Reuse a live buffer reached through a symlink. Filter by the cached stamp
@@ -1807,11 +1937,20 @@ import AppKit
             return true
         }
         do {
-            if ModelFile.binary(u) {
+            if SQLiteFile.recognizes(u) {
+                refuse(u, because: String(localized: .fileNotText), database: true)
+                return true
+            }
+            if ModelFile.binary(u) || FontFile.handles(u) || PictureSource.binary(u) {
                 refuse(u, because: String(localized: .fileNotText))
                 return true
             }
-            let data = try DocumentFile.read(u)
+            let snapshot = try DocumentFile.snapshot(u)
+            let data = snapshot.data
+            if SQLiteFile.matches(data) {
+                refuse(u, because: String(localized: .fileNotText), database: true)
+                return true
+            }
             guard FileEncoding.isText(data) else {   // zero bytes early on, and not UTF-16/32: not text
                 refuse(u, because: String(localized: .fileNotText))
                 return true
@@ -1834,11 +1973,12 @@ import AppKit
                 current += 1
                 root.editor = d.editor
                 find?.editor = d.editor
+                if fontPreview != nil { find?.showFont(nil) }
                 root.notice = nil
             }
             refuse(nil)
             doc.preview = preview
-            read(u, data)
+            read(u, snapshot)
             State.shared.note(file: u.path)
             if !outside { State.shared.lastFile = u.path }
             State.shared.tabs = docs.compactMap { $0.url?.path }
@@ -1949,15 +2089,15 @@ import AppKit
             return save(as: newURL)
         }
         let current = Stamp(target)
-        if target == url, current == nil || current != onDisk || current?.links != 1 {
+        if target == url, current == nil || current != onDisk || current?.links != 1 || onDisk?.verifiesContents(of: target) != true {
             let saving = doc, buffer = editor.buffer, edits = buffer.edits
             guard confirmReplacement(target, current: current), doc === saving, url == target,
                   editor.buffer === buffer, buffer.edits == edits else { return false }
         }
         do {
-            try DocumentFile.save(editor.buffer, as: doc.encoding, to: target, replacing: current)
+            let published = try DocumentFile.save(editor.buffer, as: doc.encoding, to: target, replacing: current)
             url = target
-            onDisk = Stamp(target); declined = nil
+            onDisk = published; declined = nil
             editor.markSaved()
             remember()
             editor.setLanguage(Language(url: target, lines: editor.buffer.lines))
@@ -2008,12 +2148,8 @@ import AppKit
             let (rect, view) = askPlace
             guard Popup.Question.choose(String(localized: .fileReloadQuestion(url.lastPathComponent)), detail: String(localized: .fileUnsavedWarning),
                                         answers: [.init(String(localized: .actionReload), destructive: true)], under: rect, of: view) == 0 else { return }
-            editor.markSaved()
         }
-        guard let data = try? DocumentFile.read(url) else { NSSound.beep(); return }
-        read(url, data)
-        updateTitle()
-        refreshGit()
+        reload(url)
     }
 
     /// Reads the file again as `encoding` says: for a file Modest guessed wrong. Unsaved changes are asked about first.
@@ -2024,10 +2160,17 @@ import AppKit
             let (rect, view) = askPlace
             guard Popup.Question.choose(String(localized: .fileReopenQuestion(url.lastPathComponent, e.name)), detail: String(localized: .fileUnsavedWarning),
                                         answers: [.init(String(localized: .actionReopen), destructive: true)], under: rect, of: view) == 0 else { return }
-            editor.markSaved()
         }
-        guard let data = try? DocumentFile.read(url) else { NSSound.beep(); return }
-        read(url, data, as: e)
+        reload(url, as: e)
+    }
+
+    private func reload(_ url: URL, as encoding: FileEncoding? = nil) {
+        guard let snapshot = try? DocumentFile.snapshot(url), read(url, snapshot, as: encoding) else {
+            let (rect, view) = askPlace
+            _ = Popup.Question.choose(String(localized: .fileUnreadable), detail: url.lastPathComponent,
+                                      answers: [.init(String(localized: .actionOk))], cancel: nil, under: rect, of: view)
+            return
+        }
         updateTitle()
         refreshGit()
     }
@@ -2124,7 +2267,8 @@ import AppKit
             }
         }
         switch item.action {
-        case #selector(replace(_:)): return page == nil
+        case #selector(replace(_:)): return previewFindTarget == nil
+        case #selector(toggleWords(_:)), #selector(toggleRegex(_:)): return html == nil || projectSearch.hasKeyboard
         case #selector(revertDocument(_:)): return url != nil && refused == nil
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)): return refused == nil && loading == nil && !doc.vacant
         case #selector(revealInFinder(_:)): return (refused ?? url) != nil
@@ -2141,7 +2285,7 @@ import AppKit
         case #selector(toggleInvisibles(_:)): item.state = Settings.showInvisibles ? .on : .off; return true
         case #selector(toggleMinimap(_:)): item.state = Settings.minimap ? .on : .off; return true
         case #selector(toggleStatusBar(_:)): item.state = Settings.statusBar ? .on : .off; return true
-        case #selector(toggleRenderMarkdown(_:)): item.state = Settings.renderMarkdown ? .on : .off; return offersRendering
+        case #selector(toggleRenderMarkdown(_:)): item.state = (doc.htmlMode ?? Settings.renderMarkdown) ? .on : .off; return offersRendering
         case #selector(toggleSyntaxErrors(_:)): item.state = Settings.syntaxErrors ? .on : .off; return true
         case #selector(toggleTreeGitMarks(_:)): item.state = Settings.treeGitMarks ? .on : .off; return true
         case #selector(toggleTreeHiddenFiles(_:)): item.state = Settings.treeHiddenFiles ? .on : .off; return true
@@ -2182,6 +2326,11 @@ import AppKit
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if let item = menu.items.first(where: { $0.identifier?.rawValue == "htmlOptions" }) {
+            item.submenu = root.review == nil ? html?.optionsMenu() : nil
+            item.isHidden = item.submenu == nil
+            return
+        }
         if menu === find?.scopesMenu { fillScopes(menu); return }
         if menu === menus.reopenMenu || menu === menus.convertMenu { fillEncodings(menu, reopen: menu === menus.reopenMenu); return }
         guard menu === menus.recentMenu else { return }
@@ -2216,6 +2365,11 @@ import AppKit
         NSApp.windowsMenu = bar.windows
         NSApp.mainMenu = bar.main
     }
+}
+
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--model-worker" {
+    ModelProcess.worker(file: CommandLine.arguments[2], directory: CommandLine.arguments[3])
+    exit(0)
 }
 
 #if DEBUG

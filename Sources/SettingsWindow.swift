@@ -1,11 +1,31 @@
 import AppKit
 
 private enum Section: Int, CaseIterable {
-    case appearance, keymap
+    case general, editor, keymap
 
-    var title: String { self == .keymap ? String(localized: .settingsKeymap) : String(localized: .settingsAppearance) }
-    var symbol: String { self == .keymap ? "keyboard" : "paintbrush" }
-    var tint: NSColor { self == .keymap ? .systemGray : .systemBlue }
+    var title: String {
+        switch self {
+        case .general: String(localized: .settingsGeneral)
+        case .editor: String(localized: .settingsEditor)
+        case .keymap: String(localized: .settingsKeymap)
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .editor: "square.and.pencil"
+        case .keymap: "keyboard"
+        }
+    }
+
+    var tint: NSColor {
+        switch self {
+        case .general: .systemGray
+        case .editor: .systemBlue
+        case .keymap: .systemPurple
+        }
+    }
 }
 
 /// The two surfaces of a settings pane, defined outright: system colours for these are both white in light mode.
@@ -82,7 +102,22 @@ private class Pane: NSView {
         y += h + 8
     }
 
+    func refresh() {}
+
     func finish() { frame = NSRect(x: 0, y: 0, width: Pane.width, height: y + 6) }
+
+    static func numberRow(_ title: String, _ field: SettingNumberField, unit: String = String(localized: .settingsPointUnit)) -> NSView {
+        let group = NSView(frame: NSRect(x: 0, y: 0, width: field.frame.width + 22, height: field.frame.height))
+        let suffix = NSTextField(labelWithString: unit)
+        suffix.textColor = .secondaryLabelColor
+        suffix.sizeToFit()
+        suffix.frame.origin = NSPoint(x: field.frame.maxX + 6, y: (group.frame.height - suffix.frame.height) / 2)
+        field.setAccessibilityLabel(title)
+        field.toolTip = "\(field.range.lowerBound)–\(field.range.upperBound) \(unit)"
+        group.addSubview(field)
+        group.addSubview(suffix)
+        return row(title, group)
+    }
 
     static func row(_ title: String, _ control: NSView) -> NSView {
         let row = NSView()
@@ -97,6 +132,119 @@ private class Pane: NSView {
         row.addSubview(label)
         row.addSubview(control)
         return row
+    }
+}
+
+/// Keep partial input such as "13," editable. Check the range only when applying the value.
+private final class NumberInput: Formatter {
+    let fractionDigits: Int
+
+    init(fractionDigits: Int) {
+        self.fractionDigits = fractionDigits
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func string(for obj: Any?) -> String? { obj as? String }
+
+    override func getObjectValue(_ obj: AutoreleasingUnsafeMutablePointer<AnyObject?>?, for string: String,
+                                 errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
+        obj?.pointee = string as NSString
+        return true
+    }
+
+    func allows(_ text: String) -> Bool {
+        let parts = text.split(omittingEmptySubsequences: false) { $0 == "." || $0 == "," }
+        guard parts.count == 1 || (parts.count == 2 && fractionDigits > 0 && parts[1].count <= fractionDigits) else { return false }
+        return parts.allSatisfy { $0.utf8.allSatisfy { (48...57).contains($0) } }
+    }
+
+    override func isPartialStringValid(_ partialString: String, newEditingString newString: AutoreleasingUnsafeMutablePointer<NSString?>?,
+                                       errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
+        allows(partialString)
+    }
+}
+
+/// Typing applies on Return or focus loss. Arrow keys apply immediately and keep the field active.
+final class SettingNumberField: NSTextField, NSTextFieldDelegate {
+    enum Kind {
+        case fontSize, rowSpacing, lineSpacing
+
+        var step: Double {
+            switch self {
+            case .fontSize: 0.5
+            case .rowSpacing: 1
+            case .lineSpacing: 0.1
+            }
+        }
+
+        var fractionDigits: Int {
+            switch self {
+            case .fontSize: 1
+            case .rowSpacing: 0
+            case .lineSpacing: .max
+            }
+        }
+    }
+
+    let range: ClosedRange<Int>
+    private let input: NumberInput
+    private let step: Double
+    private let read: () -> Double
+    private let write: (Double) -> Void
+
+    init(_ range: ClosedRange<Int>, kind: Kind = .fontSize, read: @escaping () -> Double, write: @escaping (Double) -> Void) {
+        self.range = range
+        input = NumberInput(fractionDigits: kind.fractionDigits)
+        step = kind.step
+        self.read = read
+        self.write = write
+        super.init(frame: NSRect(x: 0, y: 0, width: 58, height: 22))
+        alignment = .right
+        usesSingleLineMode = true
+        bezelStyle = .roundedBezel
+        formatter = input
+        delegate = self
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var display: String { read().formatted(.number.grouping(.never)) }
+
+    func refresh() {
+        guard currentEditor() == nil else { return }
+        stringValue = display
+    }
+
+    private func parse(_ string: String) -> Double? {
+        let text = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard input.allows(text), let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              value >= Double(range.lowerBound), value <= Double(range.upperBound) else { return nil }
+        return value
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        if let value = parse(stringValue), value != read() { write(value) }
+        stringValue = display
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
+            let value = parse(textView.string) ?? read()
+            let delta = selector == #selector(NSResponder.moveUp(_:)) ? step : -step
+            let next = min(Double(range.upperBound), max(Double(range.lowerBound), value + delta))
+            if next != read() { write(next) }
+            textView.string = display
+            textView.selectAll(nil)
+        case #selector(NSResponder.cancelOperation(_:)):
+            abortEditing()
+            refresh()
+        default: return false
+        }
+        return true
     }
 }
 
@@ -220,12 +368,11 @@ private final class KeymapPane: Pane {
             })
         }
         finish()
-        refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func refresh() {
+    override func refresh() {
         let menu = NSMenu()
         func add(_ title: String, _ id: String) {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -273,19 +420,93 @@ private final class KeymapPane: Pane {
     }
 }
 
-private final class AppearancePane: Pane {
+private final class GeneralPane: Pane {
     private let mode = ValuePopUp()
     private let theme = ValuePopUp()
-    private let treeSize = ValuePopUp()
-    private let treeSpacing = ValuePopUp()
+    private let pageSize = SettingNumberField(Settings.pageSizes, read: { Settings.pageSize }, write: { Settings.pageSize = $0 })
+    private let treeSize = SettingNumberField(Settings.treeSizes, read: { Settings.treeSize }, write: { Settings.treeSize = $0 })
+    private let treeSpacing = SettingNumberField(Settings.treeSpacings, kind: .rowSpacing, read: { Double(Settings.treeSpacing) }, write: { Settings.treeSpacing = Int($0) })
     private let treeGuides = NSSwitch()
+    private let tabIcons = NSSwitch()
+    private let tabExtensions = NSSwitch()
+    private let terminal = ValuePopUp()
+
+    init() {
+        super.init(frame: .zero)
+        mode.addItems(withTitles: [String(localized: .settingsSystem), String(localized: .settingsLight), String(localized: .settingsDark)])
+        theme.addItems(withTitles: Theme.families)
+        terminal.addItem(withTitle: String(localized: .settingsDefaultTerminal(Runner.standard.map(Runner.name) ?? "Terminal")))
+        terminal.menu?.addItem(.separator())
+        for app in Runner.installed {
+            terminal.addItem(withTitle: app.name)
+            terminal.lastItem?.representedObject = app.id
+        }
+        for control in [mode, theme, terminal] {
+            control.target = self
+            control.action = #selector(changed)
+        }
+        for toggle in [treeGuides, tabIcons, tabExtensions] {
+            toggle.target = self
+            toggle.action = #selector(toggled)
+        }
+
+        island([
+            Pane.row(String(localized: .settingsAppearance), mode),
+            Pane.row(String(localized: .settingsTheme), theme),
+            Pane.numberRow(String(localized: .settingsPageSize), pageSize)
+        ])
+        caption(String(localized: .settingsThemeHelp))
+        groupTitle(String(localized: .settingsFileTree))
+        island([
+            Pane.numberRow(String(localized: .settingsTreeSize), treeSize),
+            Pane.numberRow(String(localized: .settingsRowSpacing), treeSpacing),
+            Pane.row(String(localized: .settingsTreeGuides), treeGuides)
+        ])
+        groupTitle(String(localized: .settingsFileTabs))
+        island([
+            Pane.row(String(localized: .settingsIconsInTabs), tabIcons),
+            Pane.row(String(localized: .settingsExtensionsInTabs), tabExtensions)
+        ])
+        groupTitle(String(localized: .commandRun))
+        island([Pane.row(String(localized: .settingsTerminal), terminal)])
+        caption(String(localized: .settingsTerminalHelp))
+        finish()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func refresh() {
+        mode.selectItem(at: Settings.Appearance.allCases.firstIndex(of: Settings.appearance) ?? 0)
+        theme.selectItem(withTitle: Settings.themeFamily)
+        pageSize.refresh()
+        treeSize.refresh()
+        treeSpacing.refresh()
+        treeGuides.state = Settings.treeGuides ? .on : .off
+        tabIcons.state = Settings.tabIcons ? .on : .off
+        tabExtensions.state = Settings.tabExtensions ? .on : .off
+        terminal.selectItem(at: Settings.runTerminal.isEmpty ? 0 : terminal.itemArray.firstIndex { $0.representedObject as? String == Settings.runTerminal } ?? 0)
+    }
+
+    @objc private func toggled(_ sender: NSSwitch) {
+        if sender === treeGuides { Settings.treeGuides = sender.state == .on }
+        if sender === tabIcons { Settings.tabIcons = sender.state == .on }
+        if sender === tabExtensions { Settings.tabExtensions = sender.state == .on }
+    }
+
+    @objc private func changed(_ sender: NSPopUpButton) {
+        if sender === mode { Settings.appearance = Settings.Appearance.allCases[sender.indexOfSelectedItem] }
+        if sender === theme { Settings.themeFamily = sender.titleOfSelectedItem ?? "IDEA" }
+        if sender === terminal { Settings.runTerminal = sender.selectedItem?.representedObject as? String ?? "" }
+    }
+}
+
+private final class EditorPane: Pane {
     private let font = ValuePopUp()
     private let weight = ValuePopUp()
     private let bold = ValuePopUp()
     private var weightsOf: String?   // the family the two weight menus list
-    private let size = ValuePopUp()
-    private let pageSize = ValuePopUp()
-    private let spacing = ValuePopUp()
+    private let size = SettingNumberField(Settings.fontSizes, read: { Settings.fontSize }, write: { Settings.fontSize = $0 })
+    private let spacing = SettingNumberField(Settings.lineSpacings, kind: .lineSpacing, read: { Settings.lineSpacing }, write: { Settings.lineSpacing = $0 })
     private let ligatures = NSSwitch()
     private let invisibles = NSSwitch()
     private let whitespace = ValuePopUp()
@@ -295,118 +516,61 @@ private final class AppearancePane: Pane {
     private let autosave = NSSwitch()
     private let foldImports = NSSwitch()
     private let foldComments = NSSwitch()
-    private let tabIcons = NSSwitch()
-    private let tabExtensions = NSSwitch()
-    private let terminal = ValuePopUp()
 
     init() {
         super.init(frame: .zero)
-        mode.addItems(withTitles: [String(localized: .settingsSystem), String(localized: .settingsLight), String(localized: .settingsDark)])
-        theme.addItems(withTitles: Theme.families)
         // Enumerating fonts is slow; it happens here, when the pane is first opened, not at launch.
         let names = NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? []
         font.addItem(withTitle: String(localized: .settingsDefaultFont(CTFontCopyFamilyName(Settings.font(family: "", size: 12)) as String)))
         font.menu?.addItem(.separator())
         font.addItems(withTitles: Set(names.compactMap { NSFont(name: $0, size: 12)?.familyName }).sorted())
-        size.addItems(withTitles: (9...28).map { String(localized: .settingsPoints($0)) })
-        pageSize.addItems(withTitles: Settings.pageSizes.map { String(localized: .settingsPoints($0)) })
-        spacing.addItems(withTitles: Settings.lineSpacings.map { String(format: "%.1f", $0) })
-        treeSize.addItems(withTitles: Settings.treeSizes.map { String(localized: .settingsPoints($0)) })
-        treeSpacing.addItems(withTitles: Settings.treeSpacings.map { String(localized: .settingsPoints($0)) })
         caret.addItems(withTitles: [String(localized: .settingsCaretBar), String(localized: .settingsCaretUnderline), String(localized: .settingsCaretBlock)])
         whitespace.addItems(withTitles: [String(localized: .settingsAllSpaces), String(localized: .settingsSelectedSpaces), String(localized: .settingsTrailingSpaces)])
-        terminal.addItem(withTitle: String(localized: .settingsDefaultTerminal(Runner.standard.map(Runner.name) ?? "Terminal")))
-        terminal.menu?.addItem(.separator())
-        for app in Runner.installed {
-            terminal.addItem(withTitle: app.name)
-            terminal.lastItem?.representedObject = app.id
+        for control in [font, weight, bold, caret, whitespace] {
+            control.target = self
+            control.action = #selector(changed)
         }
-        for control in [mode, theme, whitespace, caret, pageSize, treeSize, treeSpacing, font, weight, bold, size, spacing, terminal] { control.target = self; control.action = #selector(changed) }
-        island([
-            Pane.row(String(localized: .settingsAppearance), mode),
-            Pane.row(String(localized: .settingsTheme), theme)
-        ])
-        caption(String(localized: .settingsThemeHelp))
+        for toggle in [ligatures, invisibles, endings, errors, autosave, foldImports, foldComments] {
+            toggle.target = self
+            toggle.action = #selector(toggled)
+        }
+
         island([
             Pane.row(String(localized: .settingsFont), font),
+            Pane.numberRow(String(localized: .settingsSize), size),
             Pane.row(String(localized: .settingsMainWeight), weight),
             Pane.row(String(localized: .settingsBoldWeight), bold),
-            Pane.row(String(localized: .settingsSize), size),
-            Pane.row(String(localized: .settingsLineSpacing), spacing),
-            Pane.row(String(localized: .settingsLigatures), ligatures),
-            Pane.row(String(localized: .settingsCaret), caret),
-            Pane.row(String(localized: .settingsPageSize), pageSize)
+            Pane.numberRow(String(localized: .settingsLineSpacing), spacing, unit: "×"),
+            Pane.row(String(localized: .settingsLigatures), ligatures)
         ])
         caption(String(localized: .settingsFontHelp))
         island([
+            Pane.row(String(localized: .settingsCaret), caret),
             Pane.row(String(localized: .commandToggleInvisibles), invisibles),
             Pane.row(String(localized: .settingsSpaces), whitespace),
             Pane.row(String(localized: .settingsLineEndings), endings)
         ])
         caption(String(localized: .settingsInvisiblesHelp))
-        groupTitle(String(localized: .settingsFileTree))
-        island([
-            Pane.row(String(localized: .settingsTreeSize), treeSize),
-            Pane.row(String(localized: .settingsRowSpacing), treeSpacing),
-            Pane.row(String(localized: .settingsTreeGuides), treeGuides)
-        ])
-        for toggle in [treeGuides, invisibles, endings] {
-            toggle.target = self
-            toggle.action = #selector(toggled)
-        }
-        ligatures.target = self
-        ligatures.action = #selector(toggled)
-        errors.target = self
-        errors.action = #selector(toggled)
-        NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }   // the View menu flips it too
         island([Pane.row(String(localized: .commandToggleSyntaxErrors), errors)])
         caption(String(localized: .settingsSyntaxHelp))
-        autosave.target = self
-        autosave.action = #selector(toggled)
         island([Pane.row(String(localized: .settingsAutosave), autosave)])
         caption(String(localized: .settingsAutosaveHelp))
-        for toggle in [tabIcons, tabExtensions] {
-            toggle.target = self
-            toggle.action = #selector(toggled)
-        }
-        groupTitle(String(localized: .settingsFileTabs))
-        island([
-            Pane.row(String(localized: .settingsIconsInTabs), tabIcons),
-            Pane.row(String(localized: .settingsExtensionsInTabs), tabExtensions)
-        ])
-        for toggle in [foldImports, foldComments] {
-            toggle.target = self
-            toggle.action = #selector(toggled)
-        }
         groupTitle(String(localized: .settingsFoldByDefault))
         island([
             Pane.row(String(localized: .settingsImports), foldImports),
             Pane.row(String(localized: .settingsComments), foldComments)
         ])
         caption(String(localized: .settingsFoldHelp))
-        groupTitle(String(localized: .commandRun))
-        island([Pane.row(String(localized: .settingsTerminal), terminal)])
-        caption(String(localized: .settingsTerminalHelp))
         finish()
-        refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func refresh() {
-        mode.selectItem(at: Settings.Appearance.allCases.firstIndex(of: Settings.appearance) ?? 0)
-        terminal.selectItem(at: Settings.runTerminal.isEmpty ? 0 : terminal.itemArray.firstIndex { $0.representedObject as? String == Settings.runTerminal } ?? 0)
-        theme.selectItem(withTitle: Settings.themeFamily)
-        treeSize.selectItem(withTitle: String(localized: .settingsPoints(Settings.treeSize)))
-        treeSpacing.selectItem(withTitle: String(localized: .settingsPoints(Settings.treeSpacing)))
-        treeGuides.state = Settings.treeGuides ? .on : .off
+    override func refresh() {
         if Settings.fontFamily.isEmpty { font.selectItem(at: 0) } else { font.selectItem(withTitle: Settings.fontFamily) }
         refreshWeights()
-        size.selectItem(withTitle: String(localized: .settingsPoints(Int(Settings.fontSize))))
-        pageSize.selectItem(withTitle: String(localized: .settingsPoints(Int(Settings.pageSize))))
-        spacing.selectItem(withTitle: String(format: "%.1f", Settings.lineSpacing))
+        size.refresh()
+        spacing.refresh()
         ligatures.state = Settings.ligatures ? .on : .off
         invisibles.state = Settings.showInvisibles ? .on : .off
         whitespace.selectItem(at: Settings.Whitespace.allCases.firstIndex(of: Settings.whitespace) ?? 0)
@@ -416,8 +580,6 @@ private final class AppearancePane: Pane {
         autosave.state = Settings.autosave ? .on : .off
         foldImports.state = Settings.foldImports ? .on : .off
         foldComments.state = Settings.foldComments ? .on : .off
-        tabIcons.state = Settings.tabIcons ? .on : .off
-        tabExtensions.state = Settings.tabExtensions ? .on : .off
     }
 
     /// The upright faces of the family in use, lightest first; Bold Weight offers those heavier than the main one.
@@ -457,7 +619,6 @@ private final class AppearancePane: Pane {
     }
 
     @objc private func toggled(_ sender: NSSwitch) {
-        if sender === treeGuides { Settings.treeGuides = sender.state == .on }
         if sender === ligatures { Settings.ligatures = sender.state == .on }
         if sender === invisibles { Settings.showInvisibles = sender.state == .on }
         if sender === endings { Settings.showLineEndings = sender.state == .on }
@@ -465,36 +626,25 @@ private final class AppearancePane: Pane {
         if sender === autosave { Settings.autosave = sender.state == .on }
         if sender === foldImports { Settings.foldImports = sender.state == .on }
         if sender === foldComments { Settings.foldComments = sender.state == .on }
-        if sender === tabIcons { Settings.tabIcons = sender.state == .on }
-        if sender === tabExtensions { Settings.tabExtensions = sender.state == .on }
     }
 
     @objc private func changed(_ sender: NSPopUpButton) {
-        if sender === whitespace { Settings.whitespace = Settings.Whitespace.allCases[sender.indexOfSelectedItem] }
-        if sender === caret { Settings.caret = Settings.Caret.allCases[sender.indexOfSelectedItem] }
-        if sender === mode { Settings.appearance = Settings.Appearance.allCases[sender.indexOfSelectedItem] }
-        if sender === theme { Settings.themeFamily = sender.titleOfSelectedItem ?? "IDEA" }
-        if sender === treeSize { Settings.treeSize = Settings.treeSizes.lowerBound + sender.indexOfSelectedItem }
-        if sender === treeSpacing { Settings.treeSpacing = Settings.treeSpacings[sender.indexOfSelectedItem] }
         if sender === font { Settings.fontFamily = sender.indexOfSelectedItem == 0 ? "" : sender.titleOfSelectedItem ?? "" }
         if sender === weight { Settings.fontFace = sender.selectedItem?.representedObject as? String ?? "" }
         if sender === bold { Settings.fontBoldFace = sender.selectedItem?.representedObject as? String ?? "" }
-        if sender === size { Settings.fontSize = CGFloat(sender.indexOfSelectedItem + 9) }
-        if sender === pageSize { Settings.pageSize = CGFloat(sender.indexOfSelectedItem + Settings.pageSizes.lowerBound) }
-        if sender === terminal { Settings.runTerminal = sender.selectedItem?.representedObject as? String ?? "" }
-        if sender === spacing { Settings.lineSpacing = Settings.lineSpacings[sender.indexOfSelectedItem] }
+        if sender === caret { Settings.caret = Settings.Caret.allCases[sender.indexOfSelectedItem] }
+        if sender === whitespace { Settings.whitespace = Settings.Whitespace.allCases[sender.indexOfSelectedItem] }
     }
 }
 
 /// Sidebar of sections on the left, the chosen pane on the right; the section names itself in the title bar.
-final class SettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     static let shared = SettingsWindowController()
 
     private let table = NSTableView()
     private let content = Fill(Surface.sheet)
     private var panes = [Section: NSScrollView]()
-    private lazy var keymapPane = KeymapPane()
-    private lazy var appearancePane = AppearancePane()
+    private weak var currentPane: Pane?
 
     private init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200 + Pane.width, height: 580),
@@ -503,6 +653,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         window.toolbar = NSToolbar(identifier: "settings")
         window.toolbarStyle = .unifiedCompact   // the bar only names the section: the tall one keeps half of itself empty under the name
         super.init(window: window)
+        window.delegate = self
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("section"))
         column.width = 180
@@ -535,15 +686,24 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
         table.reloadData()   // before selecting, or the selection lands on nothing
         table.selectRowIndexes([0], byExtendingSelection: false)
-        select(.appearance)
+        select(.general)
+        // The View menu also changes editor settings.
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: Settings.changed, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func show() {
-        keymapPane.refresh()
-        appearancePane.refresh()
+        currentPane?.refresh()
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func settingsChanged(_ notification: Notification) {
+        currentPane?.refresh()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window?.makeFirstResponder(nil)
     }
 
     private func select(_ section: Section) {
@@ -552,11 +712,19 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
             scroll.autoresizingMask = [.width, .height]
             scroll.hasVerticalScroller = true
             scroll.drawsBackground = false
-            scroll.documentView = section == .keymap ? keymapPane : appearancePane
+            scroll.documentView = switch section {
+            case .general: GeneralPane()
+            case .editor: EditorPane()
+            case .keymap: KeymapPane()
+            }
             content.addSubview(scroll)
             panes[section] = scroll
         }
-        for (s, pane) in panes { pane.isHidden = s != section }
+        guard let pane = panes[section]?.documentView as? Pane, pane !== currentPane else { return }
+        if window?.firstResponder is NSTextView { window?.makeFirstResponder(nil) }
+        currentPane = pane
+        pane.refresh()
+        for (s, scroll) in panes { scroll.isHidden = s != section }
         window?.title = section.title
     }
 

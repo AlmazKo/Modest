@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import CryptoKit
 
 struct Pos: Comparable {
     var line: Int
@@ -41,34 +42,98 @@ enum DocumentFile {
     static let plainSize = 32 << 20
     static let jsonSize = 640 << 20
 
-    static func read(_ url: URL) throws -> Data {
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
-            return try Data(contentsOf: url)
-        }
-        if size < indexedSize { return try Data(contentsOf: url, options: .mappedIfSafe) }
-        // malloc can keep a freed gigabyte resident. Read sequentially into
-        // anonymous pages owned by Data, independent of changes to the file.
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        let fd = file.fileDescriptor
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size == size,
-              let base = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
-              base != MAP_FAILED else { return try Data(contentsOf: url) }
+    /// Pin the root while a preview or search is alive. Resolve each descendant
+    /// in the kernel so a concurrent rename cannot redirect a checked path.
+    final class Directory: Sendable {
+        private let fd: Int32
+        let root: URL
 
-        var offset = 0
-        while offset < size {
-            let n = Darwin.read(fd, base + offset, min(size - offset, 1 << 30))
-            if n < 0 && errno == EINTR { continue }
-            guard n > 0 else {
-                let code = errno
-                munmap(base, size)
-                if n == 0 { return try Data(contentsOf: url) } // truncated during the read
-                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-            }
-            offset += n
+        init?(_ folder: URL) {
+            root = folder.standardizedFileURL
+            fd = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
         }
-        return Data(bytesNoCopy: base, count: size, deallocator: .unmap)
+
+        deinit { if fd >= 0 { close(fd) } }
+
+        func read(_ path: String, limit: Int) throws -> Data {
+            guard !path.isEmpty, !path.hasPrefix("/"), !path.utf8.contains(0),
+                  !path.split(separator: "/").contains("..") else { throw POSIXError(.EINVAL) }
+            let flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH
+            let file = openat(fd, path, flags)
+            guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            defer { close(file) }
+            return try DocumentFile.snapshot(descriptor: file, limit: limit).data
+        }
+
+        func read(_ url: URL, limit: Int) throws -> Data {
+            let path = url.standardizedFileURL.path
+            let prefix = root.path == "/" ? "/" : root.path + "/"
+            guard path.hasPrefix(prefix) else { throw POSIXError(.EINVAL) }
+            return try read(String(path.dropFirst(prefix.count)), limit: limit)
+        }
+    }
+
+    // Foundation may shorten /private/var to /var. Sandbox filters and SQLite NOFOLLOW use the kernel path.
+    static func canonical(_ path: String) -> String? {
+        guard let p = realpath(path, nil) else { return nil }
+        defer { free(p) }
+        return String(cString: p)
+    }
+
+    /// File type probes must not block opening a pipe or read from a device.
+    static func prefix(_ url: URL, count: Int) -> Data? {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        guard Stamp(descriptor: fd) != nil else { return nil }
+        return try? file.read(upToCount: count)
+    }
+
+    struct Snapshot {
+        let data: Data
+        let stamp: Stamp
+    }
+
+    static func read(_ url: URL, limit: Int = Int(UInt32.max) - 1) throws -> Data {
+        try snapshot(url, limit: limit, fingerprint: false).data
+    }
+
+    /// Never label old bytes with a newer version obtained by stat after decoding.
+    static func snapshot(_ url: URL, limit: Int = Int(UInt32.max) - 1, fingerprint: Bool = true) throws -> Snapshot {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        let result = try snapshot(descriptor: fd, limit: limit)
+        guard result.stamp == Stamp(url) else { throw POSIXError(.ESTALE) }
+        guard fingerprint else { return result }
+        return Snapshot(data: result.data, stamp: result.stamp.recording(SHA256.hash(data: result.data)))
+    }
+
+    static func snapshot(descriptor fd: Int32, limit: Int) throws -> Snapshot {
+        guard let stamp = Stamp(descriptor: fd) else { throw POSIXError(.EINVAL) }
+        let size = stamp.byteCount
+        guard size <= limit else { throw POSIXError(.EFBIG) }
+        // Anonymous storage survives truncation and replacement of the original.
+        var data = Data()
+        if size >= indexedSize {
+            guard let base = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+                  base != MAP_FAILED else { throw POSIXError(.ENOMEM) }
+            data = Data(bytesNoCopy: base, count: size, deallocator: .unmap)
+        } else { data = Data(count: size) }
+        try data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            var offset = 0
+            while offset < size {
+                try Task.checkCancellation()
+                let n = Darwin.read(fd, bytes.baseAddress! + offset, min(size - offset, 1 << 20))
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw POSIXError(n == 0 ? .ESTALE : POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                offset += n
+            }
+        }
+        guard Stamp(descriptor: fd) == stamp else { throw POSIXError(.ESTALE) }
+        return Snapshot(data: data, stamp: stamp)
     }
 }
 

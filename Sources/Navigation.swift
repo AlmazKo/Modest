@@ -207,6 +207,7 @@ enum Navigation {
             if let folder = q.folder?.resolvingSymlinksInPath(), f.path.hasPrefix(folder.path + "/") { return Navigation.project(folder) }
             return Navigation.project(f.deletingLastPathComponent())
         }
+        private lazy var directory = project.flatMap { DocumentFile.Directory($0.root) }
         lazy var relative: String = {
             guard let file, let project else { return "" }
             let path = file.resolvingSymlinksInPath().path, base = project.root.path + "/"
@@ -267,7 +268,7 @@ enum Navigation {
                 var t = t
                 let lines: TextLines
                 if t.url.standardizedFileURL == here { lines = q.lines } else if let known = files[t.url.path] { lines = known } else {
-                    lines = (try? Data(contentsOf: t.url, options: .mappedIfSafe)).flatMap { TextBuffer.decode($0)?.buffer.lines } ?? []
+                    lines = (try? directory?.read(t.url, limit: Limits.fileBytes - 1)).flatMap { TextBuffer.decode($0)?.buffer.lines } ?? []
                     files[t.url.path] = lines
                 }
                 if line < lines.count { t.text = String(String(decoding: lines[line].prefix(Limits.previewUnits), as: UTF16.self).trimmingCharacters(in: .whitespaces).prefix(120)) }
@@ -287,7 +288,7 @@ enum Navigation {
             for path in nearest(project.files.filter(fits)) where path != relative {
                 if ticket.cancelled || read > Limits.fileReads || out.count > Limits.usages { break }
                 let url = project.root.appendingPathComponent(path)
-                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count < Limits.fileBytes, data.range(of: Data(d.name.utf8)) != nil else { continue }
+                guard let data = try? directory?.read(url, limit: Limits.fileBytes - 1), data.range(of: Data(d.name.utf8)) != nil else { continue }
                 let lines = TextBuffer.decode(data)?.buffer.lines ?? []
                 guard case .code(let code) = Language(url: url, lines: lines) else { continue }
                 read += 1
@@ -301,7 +302,7 @@ enum Navigation {
         /// What a file on disk declares; nil when it is not code Modest parses, or is too big to be worth it.
         private func outline(of url: URL) -> FileOutline? {
             if let known = outlines[url.path] { return known }
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count < Limits.fileBytes else { return nil }
+            guard let data = try? directory?.read(url, limit: Limits.fileBytes - 1) else { return nil }
             let lines = TextBuffer.decode(data)?.buffer.lines ?? []
             guard case .code(let code) = Language(url: url, lines: lines), let outline = SyntaxTree.outline(lines, code) else { return nil }
             parsed += 1
@@ -317,7 +318,7 @@ enum Navigation {
         }
 
         private func mentions(_ word: String, _ url: URL) -> Bool {
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count < Limits.fileBytes else { return false }
+            guard let data = try? directory?.read(url, limit: Limits.fileBytes - 1) else { return false }
             return data.range(of: Data(word.utf8)) != nil
         }
 
@@ -472,7 +473,7 @@ enum Navigation {
         }
 
         private func json(_ u: URL) -> [String: Any]? {
-            guard let data = try? Data(contentsOf: u) else { return nil }
+            guard let data = try? directory?.read(u, limit: Limits.fileBytes - 1) else { return nil }
             return (try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])) as? [String: Any]
         }
 

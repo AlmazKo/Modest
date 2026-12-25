@@ -5,6 +5,7 @@ Info.plist
 build.log
 Vendor/
 .DS_Store
+.idea/
 
 # Local benchmark inputs and session archives
 /scripts/benchmark/fixtures/private/

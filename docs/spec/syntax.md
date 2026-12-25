@@ -6,24 +6,29 @@ See [editing and folding controls](editor.md), [rendering and themes](rendering.
 
 ## Highlighting modes
 
-A file has one of four modes (`Language`):
+A file has one of five modes (`Language`):
 
 | Mode | Coloring method | Tree | Errors | In dump `@language` |
 |---|---|---|---|---|
 | `.plain` | none | no | no | `plain` |
-| `.markdown` | custom line tokenizer; code in fenced blocks — by block tree | only for code blocks | no | `markdown` |
-| `.code(language)` | tree-sitter and language highlight query | yes | yes (except SQL and Groovy) | `json`, `swift`, … |
+| `.markdown` | line tokenizer with language-specific highlighting in fenced blocks | only for blocks with a grammar | no | `markdown` |
+| `.code(language)` | tree-sitter and language highlight query | yes | yes, with exceptions below | `json`, `swift`, … |
+| `.lexical(dialect)` | line lexer for shaders, assets and ignore patterns | no | no | `metal-light`, `glsl-light`, `hlsl-light`, `usda-light`, `mtl-light`, `gitignore-light` |
 | `.light(language)` | lexical index without tree: JSON, YAML (`StructuredLight`), XML, HTML (`MarkupLight`) | no | no | `json-light`, `yaml-light`, `xml-light`, `html-light` |
 
 How it works: `Language.init(url:lines:bytes:)` selects the mode, `Highlighter` (one per `EditorView`) holds the tree or index and answers all editor syntax questions.
 
 Files with the extensions `.csv`, `.tsv` and `.tab` use `.plain` without language sniffing. Their source views and the minimap use the [table format](views.md) for column colors. Colors cycle through six theme entries. Empty fields advance the cycle. Quoted separators and newlines keep the current color. An edit invalidates continuation positions from the changed line. For a distant jump the skipped lines are scanned in the background and colors refresh on completion.
 
+The [SQLite viewer](views.md#sqlite-databases) colors fragments independently of file language selection. `SnippetSyntax` uses `SQLLight` for SQL, the JSON line scanner for objects and arrays, and the XML lexer from `MarkupLight`. These produce token colors without a tree, folding index, validation or diagnostics. The WHERE field and schema source always use SQL. Text cells use prefix detection. The expanded cell editor displays precomputed colors in plain text mode.
+
+`SQLLight` follows the SQL vocabulary and token groups from highlight.js 11.13.0 in Swift. It recognizes case-insensitive keywords, multi-word types, literals, operators, numbers, strings and comments. Only known calls such as `COUNT (*)` and built-ins such as `CURRENT_TIMESTAMP` receive function colors. Quoted and qualified identifiers keep the normal text color. SQLite keywords, types, functions and bind parameters extend the common vocabulary. The viewer uses the current editor theme and runs no JavaScript.
+
 ## How language is selected
 
 Check order — first match wins:
 
-1. **Extension** (case-insensitive). `md`, `markdown`, `mdx` — Markdown; others — per table below.
+1. **Extension** (case-insensitive). Markdown uses `md`, `markdown` or `mdx`. Other extensions are listed below.
 2. **File name** (case-sensitive) — for files without descriptive extension.
 3. **Shebang**: first line starts with `#!`; take last word of first 120 chars, not starting with `-`, separators — `/` and space (`#!/usr/bin/env python3` → `python3`).
 4. **Text start** (`CodeLanguage(sniffing:)`): the first 100 significant characters from the first 40 lines, for JSON, XML, HTML, and PHP only, and only when the format is unambiguously declared.
@@ -33,7 +38,20 @@ Steps 2 and 3 are skipped for files of 32 MiB or more; step 4 always runs.
 
 | Language | Extensions | File names | Shebang |
 |---|---|---|---|
-| json | `json` `jsonc` `json5` `geojson` `webmanifest` `jsonl` `ndjson` | `.prettierrc` `.eslintrc` `.babelrc` `composer.lock` `Pipfile.lock` | |
+| metal | `metal` `msl` | | |
+| glsl | `glsl` `vert` `frag` `vsh` `fsh` `vs` `fs` | | |
+| hlsl | `hlsl` `hlsli` `fx` `fxh` | | |
+| usda | `usda` `usd` (text source) | | |
+| mtl | `mtl` | | |
+| gitignore | `gitignore` `npmignore` `dockerignore` | `.gitignore` `.npmignore` `.dockerignore` | |
+| objc | `m` | | |
+| http | `http` `rest` | | |
+| proto | `proto` | | |
+| graphql | `graphql` `gql` `graphqls` | | |
+| strings | `strings` | | |
+| nginx | `nginx` | `nginx.conf` `*.nginx.conf` `nginx.conf.template` | |
+| wgsl | `wgsl` `wesl` | | |
+| json | `json` `jsonc` `json5` `geojson` `gltf` `webmanifest` `jsonl` `ndjson` | `.prettierrc` `.eslintrc` `.babelrc` `composer.lock` `Pipfile.lock` | |
 | yaml | `yaml` `yml` | `.clang-format` `.yamllint` | |
 | toml | `toml` | `Cargo.lock` `poetry.lock` `Pipfile` `uv.lock` | |
 | xml | `xml` `plist` `svg` `xaml` `wsdl` `atom` `xib` `storyboard` `xsd` `xsl` `xslt` `pom` `csproj` `entitlements` `xcscheme` `iml` `rss` | | |
@@ -65,7 +83,7 @@ Steps 2 and 3 are skipped for files of 32 MiB or more; step 4 always runs.
 | properties | `properties` `env` | `.env` `.env.*` | |
 | diff | `diff` `patch` | | |
 
-33 languages in total (`CodeLanguage.allCases`); for `.h` the language is C, not C++.
+`CodeLanguage.allCases` has 40 tree-sitter languages. Six additional formats use lexical highlighting. Headers ending in `.h` use C. Files ending in `.conf` under an `nginx/` directory and extensionless site files under `nginx/sites-available/` or `nginx/sites-enabled/` use Nginx. Other `.conf` files retain normal detection.
 
 Guessing by text start:
 
@@ -104,10 +122,10 @@ Why: a dense JSON tree costs more than 30 bytes per UTF-16 unit (comment at `jso
 - **Grammars are compiled into the application**, not loaded dynamically. `scripts/fetch-grammars.sh` downloads tree-sitter and pinned version grammars to `Vendor/` (not in git: generated parsers are tens of megabytes of C). XcodeGen runs it before project generation (`preGenCommand` in `project.yml`); if everything is in place with the correct version (`Vendor/<name>/.version`), it does nothing.
 - `tree-sitter/lib/src/lib.c` and `parser.c`/`scanner.c` of each grammar are built; TypeScript has two parsers (`typescript`, `tsx`), PHP has `php`, XML has `xml`. Entry points are declared in `Sources/Bridge.h`.
 - **A new language is added in four places**: `fetch-grammars.sh`, `project.yml`, `Bridge.h`, `CodeLanguage`.
-- **Versions**: tree-sitter v0.27.2; json v0.24.8, yaml v0.7.2, swift 0.7.4-with-generated-files, kotlin 0.3.8, java v0.23.5, python v0.25.0, javascript v0.25.0, typescript v0.23.2, go v0.25.0, rust v0.24.2, bash v0.25.1, toml v0.7.0, html v0.23.2, css v0.25.0, scss v1.0.0, dockerfile v0.2.0, xml v0.7.0, ini v1.4.0, properties v0.3.0, make v1.1.1, diff v0.2.0, lua v0.5.0, c v0.24.2, cpp v0.23.4, ruby v0.23.1, groovy `initial`, c-sharp v0.24.0, php v0.25.2, scala v0.26.14, r v1.3.0, hcl v1.2.0. SQL is pinned to commit `2d088525…` of the gh-pages branch: tags do not contain the generated parser.
+- **Versions**: tree-sitter v0.27.2; json v0.24.8, yaml v0.7.2, swift 0.7.4-with-generated-files, kotlin 0.3.8, java v0.23.5, python v0.25.0, javascript v0.25.0, typescript v0.23.2, go v0.25.0, rust v0.24.2, bash v0.25.1, toml v0.7.0, html v0.23.2, css v0.25.0, scss v1.0.0, dockerfile v0.2.0, xml v0.7.0, ini v1.4.0, properties v0.3.0, make v1.1.1, diff v0.2.0, lua v0.5.0, c v0.24.2, cpp v0.23.4, ruby v0.23.1, groovy `initial`, c-sharp v0.24.0, php v0.25.2, scala v0.26.14, r v1.3.0, hcl v1.2.0. Additional grammar revisions are pinned in `scripts/fetch-grammars.sh` for Objective-C, HTTP, Protobuf, GraphQL, Apple Strings, Nginx and WGSL (WESL grammar). SQL is pinned to commit `2d088525…` of the gh-pages branch: tags do not contain the generated parser.
 - **JSON parser is custom.** `scripts/json-grammar.sh` regenerates it from the upstream grammar with one modification: `_value` is embedded (`inline`), not a supertype. The result is in git — `Resources/grammars/json` (`parser.c` and headers `tree_sitter/`), — and `fetch-grammars.sh` overlays it on top of the downloaded one. Why: on a 28 MB file, wrappers `_value` yielded 2.6 million out of 10.9 million nodes, 250 MB out of 1125 MB tree; Modest queries `_value` do not call them. The script requires Node (`npx`) and network; version `tree-sitter-cli` in it (0.27.2) must match the runtime — change together.
-- **Highlighting queries** — one `.scm` per language in `Vendor/queries`, in the bundle — folder `queries`. Usually these are `queries/highlights.scm` of the grammar. Merges: `typescript` = javascript + typescript; `tsx` = javascript + jsx + typescript; `cpp` = c + cpp; `scss` = css + scss.
-- **Custom queries** in `Resources/queries` are copied last and replace the grammar query: `json.scm` (in the grammar query, the key pattern comes before the string pattern, and keys appeared as strings), `yaml.scm` (value without quotes remains text color, as in IDEA; strings — only in quotes and block scalars), `hcl.scm` (HCL query from the grammar is not used at all).
+- **Highlighting queries** — one `.scm` per language in `Vendor/queries`, in the bundle — folder `queries`. Usually these are `queries/highlights.scm` of the grammar. Merges: `typescript` = javascript + typescript; `tsx` = javascript + jsx + typescript; `cpp` = c + cpp; `scss` = css + scss. Objective-C extends C and skips an unsupported ancestor predicate.
+- **Custom queries** in `Resources/queries` are copied last and replace the grammar query: `json.scm` (in the grammar query, the key pattern comes before the string pattern, and keys appeared as strings), `yaml.scm` (value without quotes remains text color, as in IDEA; strings — only in quotes and block scalars), `hcl.scm` (HCL query from the grammar is not used at all). `nginx.scm` highlights directives, variables and routes. `strings.scm` distinguishes keys, translations and comments.
 
 ## Parsing Lifecycle
 
@@ -191,6 +209,18 @@ Language exceptions: YAML — `property` → `yamlKey`, `type` and `label` → `
 
 Theme palettes and rendering — [rendering.md](rendering.md).
 
+## Lexical highlighting
+
+Metal, GLSL and HLSL files under 32 MiB share `LineLexer`. It colors comments, literals, directives, function calls and member access. Type names and calls are inferred from the spelling and surrounding tokens. This mode does not resolve symbols, read headers, compile shaders or report syntax errors.
+
+- Metal reads the C++ grammar’s keyword vocabulary once on first use and adds stage qualifiers, address spaces, vector and matrix types, textures and `[[attributes]]`.
+- GLSL recognizes vertex and fragment shaders, including OpenGL ES precision qualifiers, vector and matrix types, samplers, images and `gl_` built-ins. Names such as `location` and `binding` are highlighted as attributes inside `layout(...)` only. Vector swizzles such as `.xy`, `.rgba` and `.st` keep the default text color.
+- HLSL uses C++ keywords with shader resources, semantics, registers, scalar, vector and matrix types.
+- Text USD sources highlight primitives, typed attributes, scene paths, asset references and multiline strings. Switching to the 3D view preserves the source. Binary USD bypasses the lexer.
+- Wavefront material files distinguish directives, material names, numeric parameters, map options and texture paths. Ignore patterns highlight comments, negations, escapes, wildcards and character classes.
+
+The background index stores the state entering each line for shaders and USDA. Materials and ignore patterns need only the visible lines. When an edit preserves the line count, scanning stops at the first unchanged state beyond the edit. Adding or removing lines rebuilds the affected tail. The editor colors visible text and uses C++ editing rules for Metal and HLSL, C rules for GLSL and hash comments for the other three formats. Folding follows indentation. Git review highlights each revision independently. Markdown fences accept all lexical extensions in the table above.
+
 ## Lightweight Modes
 
 General: index is built in background (`Task.detached`, `.userInitiated`) in blocks of 256 lines; color is calculated only for the visible line; edits without changing line count reuse blocks outside the edit with the same input state, inserting and deleting lines recalculate the tail; new edit cancels ongoing indexing; on completion — `light indexed N lines` in trace and repaint. Editor provides these modes with the line trimmed to visible columns (`displayLine`). Details and limitations — [testing.md](../testing.md#large-xml-and-html).
@@ -217,8 +247,8 @@ Tests — `StructuredLightTests`, `MarkupLightTests`.
 
 ## Syntax Errors
 
-- **File errors are shown in `.code` mode** — `ERROR` and `MISSING` nodes of the tree. There are none in `.light`, `.plain` and Markdown; code in Markdown blocks is not checked (often intentional fragments), `<script>` and `<style>` in HTML — also.
-- **SQL and Groovy are always silent.** Their grammars know only part of the language (do not know MySQL procedures and Gradle scripts) and flag correct code.
+- **File errors are shown in `.code` mode** — `ERROR` and `MISSING` nodes of the tree. There are none in `.lexical`, `.light`, `.plain` and Markdown; code in Markdown blocks is not checked (often intentional fragments), `<script>` and `<style>` in HTML — also.
+- **SQL, Groovy, HTTP, Nginx, Apple Strings and WGSL suppress diagnostics.** Their grammars can flag valid dialects or templates. Highlighting remains enabled.
 - **Files with 1,000,000 lines or more are not checked**; no more than 300 errors are collected (`SyntaxError.displayLimit`).
 - **Appearance, like in IDEA**: red wavy underline under error (not narrower than one cell; composed of steps), marker on the right edge, error text under the caret — in the status bar. Multi-line errors are shown on the first line, to the end of the line.
 - **Messages**: `MISSING` — `Missing <node>` (anonymous node name — in quotes, for named `_` replaced with spaces); `ERROR` — `Unexpected "<first 24 characters of text>"`; empty text — `Syntax error`. Strings are localized.
@@ -231,17 +261,17 @@ How it works: `Highlighter.errors` → `SyntaxTree.errors` (traversing only subt
 
 ## Embedded languages
 
-**Markdown code block.** Language name after ```` ``` ```` or `~~~`: skips spaces, `{` and `.` (```` ```swift ````, ```` ``` swift ````, ```` ```{.swift} ````), takes letters and digits, case-insensitive. Matches a language name from the list, any extension from the table, and aliases: `shell`, `console`, `shellscript` → bash; `docker` → dockerfile; `makefile` → make; `c-sharp` → csharp; `terraform` → hcl; `golang` → go; `python3` → python; `node` → javascript.
+**Markdown code block.** Language name after ```` ``` ```` or `~~~`: skips spaces, `{` and `.` (```` ```swift ````, ```` ``` swift ````, ```` ```{.swift} ````), takes letters, digits and hyphens, case-insensitive. Matches a language name from the list, any extension from the table, and aliases: `shell`, `console`, `shellscript` → bash; `docker` → dockerfile; `makefile` → make; `c-sharp` → csharp; `terraform` → hcl; `golang` → go; `python3` → python; `node` → javascript, `objective-c` → objc.
 
-- The block has its own file tree over a copy of its lines; created when the block's line is first colored.
+- The first request for a line in a block creates its own tree or lexical highlighter over a copy of the block.
 - Blocks of 5000+ lines and blocks with unknown language are single-colored (`codeBlock`).
 - An edit resets the trees of all blocks ending on its line or below; they are rebuilt from scratch.
 - The first block of a language compiles its request off the main thread.
-- Bracket pair, Extend Selection, commenting, and statement wrapping work via the block tree; Go to Declaration in a block does not.
+- Blocks with a syntax tree support bracket pairs, Extend Selection, commenting and statement wrapping. Lexical blocks use their base language for comments. Go to Declaration is unavailable in blocks.
 
 **`<script>` and `<style>` in HTML** (only `.code(.html)`): `<style>` content is CSS, `<script>` is JavaScript; with `type=` and `json` it is JSON; with other `type=`, except `javascript`, `ecmascript`, `module`, `jsx`, `babel`, it remains text (template, shader). Inserts of 5000+ lines are not colored. The insert list is rebuilt on every file tree change; the insert tree is preserved if its text is unchanged.
 
-No other injections (JS in PHP, SQL in strings, etc. are not parsed).
+**HTTP bodies.** Inline JSON objects and arrays under 5000 lines use the JSON highlighter, including compact bodies parsed as raw text. The editor never sends requests or reads external bodies.
 
 ## Markdown in the editor
 

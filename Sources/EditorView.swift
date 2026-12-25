@@ -16,6 +16,7 @@ private struct Caret {
 }
 
 private struct Edit {
+    var columnEdit: Sheet.ColumnEdit? = nil
     var start: Pos
     var removed: [UInt16], inserted: [UInt16]
     var removedEnd: Pos, insertedEnd: Pos
@@ -145,6 +146,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     var sheetQuote: UInt16? = 34
     private var sheetExtension: String?
     private(set) var sheetFormat: Delimited?
+    private var snippet: SnippetPreview?
     private var sheetColors: Delimited.Colors?
 
     /// Detect once per file or format choice. Typing a delimiter must not silently switch dialects.
@@ -175,9 +177,21 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         group = 0
     }
 
-    func replace(_ a: Pos, _ b: Pos, with text: String) {
-        edit(buffer.clamp(a), buffer.clamp(b), Array(text.utf16))
-        redraw()
+    /// Keep every buffer edit and undo record, but refresh search, caret and document observers once.
+    private var batchingChanges = false
+
+    func batchChanges(_ body: () -> Void) {
+        guard !batchingChanges else { body(); return }
+        let before = buffer.edits
+        batchingChanges = true
+        body()
+        batchingChanges = false
+        if buffer.edits != before { changed() }
+    }
+
+    func replace(_ a: Pos, _ b: Pos, with text: String, columnEdit: Sheet.ColumnEdit? = nil) {
+        edit(buffer.clamp(a), buffer.clamp(b), Array(text.utf16), columnEdit: columnEdit)
+        if !batchingChanges { redraw() }
     }
     private static let searchQueue = DispatchQueue(label: "modest.search", qos: .userInitiated)
     private var searchProgress: Progress?
@@ -462,11 +476,18 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         redraw()
     }
 
+    func loadPreview(_ preview: SnippetPreview) {
+        load(TextBuffer(string: preview.text), language: .plain)
+        readOnly = true
+        snippet = preview
+    }
+
     func load(_ b: TextBuffer, language: Language, partial: Bool = false, prepared: SyntaxTree.Preparation? = nil) {
         isLoading = partial
         buffer.columnMap = nil
         buffer = b
         sheetExtension = nil; sheetSeparator = nil; sheetQuote = 34
+        snippet = nil
         sheetFormat = nil; sheetColors = nil
         sheetHasHeader = true; sheetPlace = nil; preparedSheet = nil
         spanUnits = nil
@@ -608,11 +629,11 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     private static var sharedAtlas: GlyphAtlas?
 
     /// The one atlas of every Metal view — each tab's editor, the table a CSV file is shown as — for the font chosen.
-    static func atlas(scale: CGFloat) -> GlyphAtlas {
+    static func atlas(scale: CGFloat, theme: Theme) -> GlyphAtlas {
         let key = AtlasKey.current(scale: scale)
-        if sharedAtlas?.key != key {
+        if sharedAtlas?.matches(key, theme: theme) != true {
             let prepared = Boot.takeAtlas()
-            sharedAtlas = prepared?.key == key ? prepared : GlyphAtlas(key: key, device: GPU.device)
+            sharedAtlas = prepared?.matches(key, theme: theme) == true ? prepared : GlyphAtlas(key: key, theme: theme, device: GPU.device)
         }
         return sharedAtlas!
     }
@@ -632,10 +653,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         if renderMarkdown != Settings.renderMarkdown { renderMarkdown = Settings.renderMarkdown; tables.invalidate(); forgetRendered(); wrapDirty = true }
         if excerpt == nil, showErrors != Settings.syntaxErrors { showErrors = Settings.syntaxErrors; findErrors(after: 0) }
         window?.invalidateCursorRects(for: self)
-        let key = AtlasKey.current(scale: scale)
-        if atlas?.key != key {
-            atlas = EditorView.atlas(scale: scale)
-        }
+        atlas = EditorView.atlas(scale: scale, theme: theme)
         // An excerpt stands on a wash of the change colour, as the lines it shows are those of a change.
         let c = excerpt == nil ? theme.background : (theme.background.blended(withFraction: 0.10, of: NSColor(packed: theme.modified).usingColorSpace(.sRGB)!) ?? theme.background)
         clearColor = MTLClearColor(red: c.redComponent, green: c.greenComponent, blue: c.blueComponent, alpha: 1)
@@ -869,7 +887,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
 
     private func render(_ rpd: MTLRenderPassDescriptor, onScreen: Bool = false) -> MTLCommandBuffer {
         build(onScreen: onScreen)
-        if atlas.didReset { atlas.didReset = false; build(onScreen: onScreen) }
+        atlas.retryIfNeeded { build(onScreen: onScreen) }
         return GPU.pass(inst, rpd, width: viewW, height: viewH, atlas: atlas)
     }
 
@@ -1279,7 +1297,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
 
         if pane?.old == false { rect(0, 0, max(1, Int(scale / 2)), H, theme.lineNumber & 0x00FF_FFFF | 0x9900_0000) }
         if let thumb = scrollThumb() {
-            inst.append(contentsOf: bar.fill(edge: W, thumb: (thumb.y, thumb.height), ink: theme.fg, scale: scale))
+            bar.fill(&inst, edge: W, thumb: (thumb.y, thumb.height), ink: theme.fg, scale: scale)
         }
         if !syntaxErrors.isEmpty {
             let tick = max(2, Int(scale) * 2)
@@ -1361,6 +1379,10 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
 
     @discardableResult
     private func tokenize(_ line: Int, _ lines: TextLines, _ kinds: inout [UInt8], shown: [UInt16]? = nil) -> Bool {
+        if let snippet {
+            snippet.color(line, length: shown?.count ?? lines.length(line), into: &kinds)
+            return false
+        }
         if let row = patchRow(line), row.old > 0 || row.new > 0 {
             let source = patchOriginal ?? self
             let old = row.kind == 45 || (pane?.old == true && source.oldColors != nil)
@@ -1411,6 +1433,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     // MARK: Editing
 
     private func changed() {
+        guard !batchingChanges else { return }
         if !isDirty { mergeBase = nil }
         caretLinesMoved()
         if link != nil || linkAsked != nil { clearLink() }
@@ -1421,7 +1444,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     @discardableResult
-    private func edit(_ a: Pos, _ b: Pos, _ text: [UInt16], typing: Bool = false) -> Pos {
+    private func edit(_ a: Pos, _ b: Pos, _ text: [UInt16], typing: Bool = false, columnEdit: Sheet.ColumnEdit? = nil) -> Pos {
         guard !isLoading, !readOnly || reloading else { NSSound.beep(); return head }   // only the start of the file is here yet, or it is not to be changed
         if peek != nil { closePeek() }   // what it shows is about to be untrue
         let before = (anchor, head)
@@ -1457,7 +1480,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
             undoStack[undoStack.count - 1].insertedEnd = end
             undoStack[undoStack.count - 1].selAfter = (end, end)
         } else {
-            undoStack.append(Edit(start: a, removed: removed, inserted: text, removedEnd: b, insertedEnd: end,
+            undoStack.append(Edit(columnEdit: columnEdit, start: a, removed: removed, inserted: text, removedEnd: b, insertedEnd: end,
                                   selBefore: before, selAfter: (end, end), group: group))
         }
         coalesce = typing
@@ -1475,6 +1498,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     private var foldScanner: FoldScanner { FoldScanner(lines: buffer.lines, highlighter: highlighter) }
 
     private func foldEnd(_ line: Int) -> Int? {
+        guard snippet == nil else { return nil }
         if let known = foldEnds[line] { return known < 0 ? nil : known }
         let end = foldScanner.end(line)
         foldEnds[line] = end ?? -1
@@ -2188,6 +2212,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         tables.invalidate()
         forgetRendered()
         (anchor, head) = e.selBefore
+        if let edit = e.columnEdit { ((focusProxy as? GridCanvas)?.source as? Sheet)?.shift(edit, undo: true) }
         if pushRedo { redoStack.append(e) }
         coalesce = false; goalCol = nil
         changed()
@@ -2227,6 +2252,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         tables.invalidate()
         forgetRendered()
         (anchor, head) = e.selAfter
+        if let edit = e.columnEdit { ((focusProxy as? GridCanvas)?.source as? Sheet)?.shift(edit, undo: false) }
         undoStack.append(e)
         coalesce = false; goalCol = nil
         changed()

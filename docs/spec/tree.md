@@ -79,9 +79,9 @@ How it works: `FileTreeController.read` → `FileNode.scan` (any thread) → `Fi
 - **Symbolic link to a folder** — a file line, does not expand (link cycles are not resolved).
 - **Name not fitting in the line** is truncated in the middle; shown fully under the cursor. A line break in the name is drawn as ⏎.
 - **Compact Folders**: a chain of folders, each containing only one folder, is one line `src/main/java`. The chain is no longer than 32 links; deeper chains start a new line. The root after ↑, the home folder and its ancestors, and folders on the path to a file after ↑ are not compacted.
-- **Disclosure arrows** — the native chevron is centered in a 22 pt wide target spanning the row height. Each level is indented by 19 pt (16 pt icon plus 3 pt gap). The child chevron aligns with the center of the parent icon, and the child icon starts where the parent name starts.
+- **Disclosure arrows** — the native chevron is centered in a 22 pt wide target spanning the row height. Each level is indented by 19 pt (16 pt icon column plus 3 pt gap). In compact rows, icons and loading indicators shrink to fit the row with 1 pt clear above and below. The child chevron aligns with the center of the parent icon, and the child icon starts where the parent name starts.
 - **Indent guides** — hairlines below the centers of ancestor chevrons. Disable them in Settings (Show indent guides).
-- Line font size 11–18 pt (default 13), gap 4, 6, 8, or 10 pt (default 6); line height is `ceil(size × 1.2) + gap`. Settings — see window.md.
+- Line font size 8–18 pt with up to one decimal place (default 13), gap 2–10 pt in whole points (default 6); line height is `ceil(size × 1.2) + gap`. Settings — see window.md.
 
 The working folder, Changed Files and Commit Review use the same sidebar tree with different data. The [Markdown outline](syntax.md#outline-file-structure) uses the same `TreeOutlineView` with heading rows.
 
@@ -200,7 +200,7 @@ How it works: `speedSearch`, `typeSearch`, `searchChanged`, `searchStep`, `searc
 - **Rename…** — the line name becomes a field, the name without extension is selected. Return renames, Esc cancels. Empty, previous, `.`, `..` — nothing happens; occupied name or no permissions — beep, name remains previous. Only what macOS accepts in a name is entered: without `/`, `:` and control characters, no longer than 255 UTF-8 bytes; the rest is not inserted, with a beep. For a collapsed line, the last folder in the chain is renamed. Open tabs with this file or files from this folder follow the new name along with unsaved text.
 - **Copy Path** — absolute path; **Copy Relative Path** — from the tree root: `Sources/main.swift`.
 - **Reveal in Finder** shows the file or folder in Finder.
-- **Move to Trash…** asks “Move “name” to the Trash?” (Move to Trash / Cancel). For a folder, it adds that it goes with all contents; for an open file — that unsaved changes will be lost. After confirmation, tabs with this file or files from the folder are closed; the last tab remains empty and nameless. If failed — beep.
+- **Move to Trash…** asks for confirmation and mentions folder contents and affected unsaved edits, including background tabs. Clean files close. Unsaved text stays in the editor and can be saved again. Deleting a preview leaves the document beneath it intact. Failure sounds a beep.
 
 How it works: `menuNeedsUpdate` (item tags: 1 — folders only, 2 — folders and empty space), `expandAll(in:)`, `collapseAll(in:)`, `rename`/`move(_:toName:)`, `FileNameFormatter`, `trash`/ `moveToTrash`; `AppDelegate.renamed`, `deleted`. Deletion question — `Popup.Question` below the line.
 

@@ -7,8 +7,11 @@ scripts/test.sh
 ```
 
 The script generates the project, runs XCTest in Debug, builds a Release app under
-`build/integration` with its own bundle identifier and runs the integration suite.
-It does not replace the installed app. A graphical macOS session is required.
+`build/integration` with its own bundle identifier and runs the integration and pixel tests.
+It then runs XCTest with AddressSanitizer and UndefinedBehaviorSanitizer together,
+followed by selected suites with ThreadSanitizer in a separate build.
+Use `scripts/test.sh --sanitizers` to run only the sanitizer checks.
+The script leaves the installed app in place. A graphical macOS session is required.
 
 ## Line coverage
 
@@ -128,15 +131,14 @@ build/index-tests
 
 ## Pixel regression tests
 
-`scripts/test.sh` finishes with six offscreen editor snapshots. Run just this suite
+`scripts/test.sh` checks seven offscreen snapshots of the editor, Markdown page and table. Run just this suite
 against the existing Release integration build with `python3 scripts/test-render.py`.
 Use `--cases code-light markdown` to select scenes. Set `MODEST_TEST_APP` to the
 executable inside a different test bundle when comparing builds.
 
-The [reference frames](../scripts/render/expected) came from d546d45 on macOS
-27.2.1, Apple M5 Max, 2× backing scale. The fixture pins a 760 × 500 point
-window, Menlo 13, IDEA colours and the editor options. The PNGs contain the
-Metal editor surface only. AppKit window chrome, the separate blinking caret
+The [reference frames](../scripts/render/expected) use a 2× backing scale.
+The fixture pins a 760 × 500 point window, Menlo 13, IDEA colours and the editor options.
+The PNGs contain only the Metal surface. AppKit window chrome, the separate blinking caret
 layer and presentation timing are outside this check. Use a 2× display.
 OS, font fallback and emoji updates can affect rasterization.
 

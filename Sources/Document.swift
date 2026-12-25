@@ -1,24 +1,72 @@
 import Foundation
+import CryptoKit
 
 /// What tells one version of a file on disk from another without reading it.
 struct Stamp: Equatable {
     private let device: dev_t, inode: ino_t, size: off_t
-    private let seconds: Int, nanoseconds: Int
+    private let seconds: Int, nanoseconds: Int, changed: Int, changedNanos: Int
     let links: nlink_t
+
+    // A stat-only poll compares metadata. The background writer additionally
+    // verifies the source bytes even on volumes with coarse timestamps.
+    private(set) var digest: SHA256.Digest?
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.sameFile(as: b) && a.size == b.size && a.links == b.links &&
+            a.seconds == b.seconds && a.nanoseconds == b.nanoseconds &&
+            a.changed == b.changed && a.changedNanos == b.changedNanos
+    }
+
+    func recording(_ value: SHA256.Digest) -> Self {
+        var stamp = self
+        stamp.digest = value
+        return stamp
+    }
+
+    func verifiesContents(of url: URL) -> Bool {
+        guard let digest else { return true }
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        guard Stamp(descriptor: fd) == self else { return false }
+        var hash = SHA256(), remaining = byteCount
+        while remaining > 0 {
+            guard !Task.isCancelled, let part = try? file.read(upToCount: min(remaining, 1 << 20)),
+                  !part.isEmpty else { return false }
+            hash.update(data: part)
+            remaining -= part.count
+        }
+        return hash.finalize() == digest && Stamp(descriptor: fd) == self
+    }
 
     init?(_ url: URL) {
         // Follow the same link as the reader. A checkout can preserve size and mtime
         // while replacing the underlying file.
         var info = stat()
-        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        guard stat(url.path, &info) == 0 else { return nil }
+        self.init(info)
+    }
+
+    init?(descriptor: Int32) {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return nil }
+        self.init(info)
+    }
+
+    private init?(_ info: stat) {
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size >= 0 else { return nil }
         device = info.st_dev
         inode = info.st_ino
         size = info.st_size
         seconds = info.st_mtimespec.tv_sec
         nanoseconds = info.st_mtimespec.tv_nsec
+        changed = info.st_ctimespec.tv_sec
+        changedNanos = info.st_ctimespec.tv_nsec
         links = info.st_nlink
     }
 
+    var byteCount: Int { Int(size) }
     var canMerge: Bool { size < DocumentFile.indexedSize }
 
     func sameFile(as other: Stamp) -> Bool { device == other.device && inode == other.inode }
@@ -32,7 +80,7 @@ struct Stamp: Equatable {
         let fd = open(url.path, O_RDONLY | O_EXLOCK | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
-        guard let target = destination(for: url) else { throw POSIXError(.ESTALE) }
+        guard Stamp(descriptor: fd) == self, let target = destination(for: url) else { throw POSIXError(.ESTALE) }
         try write(target)
     }
 
@@ -47,7 +95,26 @@ struct Stamp: Equatable {
 @MainActor final class Doc {
     let id = UUID()
     let editor = EditorView()
-    var url: URL?
+    var url: URL? {
+        didSet {
+            if url != oldValue { htmlOverride = nil; htmlOptions = .init() }
+        }
+    }
+    // Permission belongs to this open document only, never to a path in saved state.
+    private(set) var htmlPermission: HTMLScriptPermission?
+    var htmlOptions = HTMLPreviewOptions() {
+        didSet {
+            if htmlOptions.javaScript != oldValue.javaScript {
+                htmlPermission = htmlOptions.javaScript ? HTMLScriptPermission() : nil
+            }
+        }
+    }
+    // Large pages start in source mode. Previewing one is a choice for this tab alone.
+    var htmlOverride: Bool?
+    var htmlMode: Bool? {
+        guard refused == nil, let url, CodeLanguage(fileExtension: url.pathExtension.lowercased()) == .html else { return nil }
+        return htmlOverride ?? (editor.highlighter.language != .light(.html) && Settings.renderMarkdown)
+    }
     var declined: Stamp?
     var checking = false
     var missing = false
@@ -77,7 +144,8 @@ struct Stamp: Equatable {
     /// The file the notice is about; the document in the editor stays as it was underneath.
     var refused: URL?, refusedReason = ""
     /// The file that is not text is a picture: shown as one, where the notice would say why it is not.
-    var refusedPicture = false, refusedModel = false
+    var refusedPicture = false, refusedModel = false, refusedDatabase = false
+    var databasePageSize: Int?
     /// The file whose start is on screen while the rest of it is read.
     var loading: URL?, loadRequest = 0
     /// Opened by walking the folder tree: the next file walked to takes this tab over, until it is edited or pinned.
@@ -101,6 +169,23 @@ struct Stamp: Equatable {
     var vacant: Bool {
         !created && url == nil && refused == nil && loading == nil && !editor.isDirty
             && editor.buffer.lines.count == 1 && editor.buffer.lines[0].isEmpty
+    }
+
+    func containsFile(under path: URL) -> Bool {
+        guard let url else { return false }
+        return url.path == path.path || url.path.hasPrefix(path.path + "/")
+    }
+
+    /// A binary preview can cover an unrelated, edited text document.
+    func shouldCloseAfterTrash(_ path: URL) -> Bool {
+        if let refused, refused.path == path.path || refused.path.hasPrefix(path.path + "/") {
+            self.refused = nil
+            refusedPicture = false; refusedModel = false; refusedDatabase = false
+            databasePageSize = nil
+        }
+        guard containsFile(under: path) else { return false }
+        if editor.isDirty { missing = true; return false }
+        return true
     }
 
     var shown: URL? { refused ?? url }

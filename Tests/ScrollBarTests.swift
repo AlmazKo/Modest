@@ -71,9 +71,10 @@ final class ScrollBarTests: XCTestCase {
 
     func testTheBarIsWiderAndDarkerUnderThePointer() {
         var bar = ScrollBar()
-        let idle = bar.fill(edge: 1000, thumb: (at: 100, length: 200), ink: 0xFF00_0000, scale: 2)
+        var idle = [Instance](), hot = [Instance]()
+        bar.fill(&idle, edge: 1000, thumb: (at: 100, length: 200), ink: 0xFF00_0000, scale: 2)
         bar.hover = true
-        let hot = bar.fill(edge: 1000, thumb: (at: 100, length: 200), ink: 0xFF00_0000, scale: 2)
+        bar.fill(&hot, edge: 1000, thumb: (at: 100, length: 200), ink: 0xFF00_0000, scale: 2)
         XCTAssertGreaterThan(hot.map(\.w).max()!, idle.map(\.w).max()!)
         XCTAssertGreaterThan(hot[0].color >> 24, idle[0].color >> 24)
         XCTAssertLessThanOrEqual(hot.map { $0.x + $0.w }.max()!, 1000)   // within the view's edge

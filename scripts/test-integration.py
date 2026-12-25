@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Exercise the built application through its background test hooks."""
 import codecs
+import http.server
 import json
 import os
 from pathlib import Path
+import sqlite3
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
+import urllib.request
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -146,6 +150,9 @@ def hello():
                 steps = "wait:650,profile,fold:2,wait:100"
                 text, meta = self.launch(path, steps=steps, MODEST_TRACE="1")
                 self.assertIn("@language " + mode, meta)
+                if ext == "html":
+                    self.assertIn("@html off", meta)
+                    self.assertIn("@render button", meta)
                 self.assertIn("@folds 2-190003 ", meta)
                 self.assertIn(("profile open " + mode).encode(), self.trace)
                 self.assertEqual(text, source)
@@ -352,17 +359,17 @@ class AppearanceTests(AppTestCase):
         self.assertGreater(int(meta.split(" rows ")[1].split()[0]), 152)
 
     def test_settings_and_icon_snapshots(self):
-        files = [self.work / name for name in ("appearance.png", "keymap.png", "icons.png", "about.png")]
-        self.launch(MODEST_SETTINGS=str(files[0]), MODEST_ICONS=str(files[2]))
-        self.launch(steps="about", MODEST_SETTINGS=str(files[1]), MODEST_SETTINGS_ROW="1",
-                    MODEST_ABOUT=str(files[3]))
-        for path in files:
+        general, editor, keymap, icons, about = [self.work / f"{name}.png" for name in ("general", "editor", "keymap", "icons", "about")]
+        self.launch(MODEST_SETTINGS=str(general), MODEST_ICONS=str(icons))
+        self.launch(MODEST_SETTINGS=str(editor), MODEST_SETTINGS_ROW="1")
+        self.launch(steps="about", MODEST_SETTINGS=str(keymap), MODEST_SETTINGS_ROW="2", MODEST_ABOUT=str(about))
+        for path in (general, editor, keymap, icons, about):
             self.assertTrue(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), path)
-        self.assertNotEqual(files[0].read_bytes(), files[1].read_bytes())
+        self.assertEqual(len({path.read_bytes() for path in (general, editor, keymap)}), 3)
 
 
 class DocumentTests(AppTestCase):
-    def external_edit(self, path, change, after="wait:550", before="goto:1:1,type:X", idle="0.35", answers=""):
+    def external_edit(self, path, change, after="wait:550", before="goto:1:1,type:X", idle="0.35", answers="", args=()):
         dump = self.work / "conflict.dump"
         trace = self.work / "conflict.trace"
         env = {k: v for k, v in os.environ.items() if not k.startswith("MODEST_")}
@@ -371,7 +378,7 @@ class DocumentTests(AppTestCase):
                    MODEST_DO=f"{before},profile,wait:200,checkdisk,{after}")
         # Wait until the edit has actually reached the buffer before changing the file.
         with trace.open("wb") as log, subprocess.Popen(
-                [APP, path, "-autosave", "YES"], env=env, cwd=self.work, stderr=log) as process:
+                [APP, path, *args, "-autosave", "YES"], env=env, cwd=self.work, stderr=log) as process:
             try:
                 deadline = time.monotonic() + 10
                 while b"ms  profile open" not in trace.read_bytes():
@@ -384,6 +391,80 @@ class DocumentTests(AppTestCase):
                 if process.poll() is None:
                     process.terminate()
         return dump.read_bytes().decode()
+
+    def test_replacement_after_launch_read_cannot_be_overwritten_with_old_text(self):
+        path = self.fixture("initial.txt", "first")
+        replacement = self.fixture("replacement.txt", "other")
+        dump, trace = self.work / "startup.dump", self.work / "startup.trace"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MODEST_")}
+        env.update(MODEST_DUMP=str(dump), MODEST_STATE=str(self.work / "state.json"),
+                   MODEST_TRACE="open-barrier", MODEST_AUTOSAVE="0.35",
+                   MODEST_DO="checkdisk,wait:300,goto:1:1,type:EDIT,wait:900")
+        with trace.open("wb") as log, subprocess.Popen(
+                [APP, path, "-autosave", "YES"], cwd=self.work, env=env, stdin=subprocess.PIPE, stderr=log) as process:
+            try:
+                deadline = time.monotonic() + 10
+                while b"ms  snapshot ready" not in trace.read_bytes():
+                    self.assertIsNone(process.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                os.replace(replacement, path)
+                process.communicate(input=b"1", timeout=15)
+                self.assertEqual(process.returncode, 0)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=5)
+        self.assertTrue(dump.read_text().startswith("EDITother\n@caret "))
+        self.assertEqual(path.read_bytes(), b"EDITother")
+
+    def test_rename_during_staged_load_keeps_the_tail_and_allows_saving(self):
+        source = ("a" * 100 + "\n") * 11000 + "tail 🚀"
+        path = self.fixture("loading.txt", source)
+        # Both steps run on the main queue before it can apply the decoded tail.
+        steps = (f"open:{path},expect:loading,tabrename:2=renamed.txt,wait:loaded,"
+                 "do:moveToEndOfDocument:,type:!,save")
+        text, meta = self.launch(steps=steps, autosave=False)
+        self.assertFalse(path.exists())
+        self.assertIn("[renamed.txt]", meta)
+        self.assertEqual(text, source + "!")
+        self.assertEqual((self.folder / "renamed.txt").read_text(), source + "!")
+
+    def test_autosave_preserves_same_size_external_edit_with_original_mtime(self):
+        def replace_in_place(file):
+            before = file.stat()
+            file.write_bytes(b"other")
+            os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(before.st_ino, file.stat().st_ino)
+
+        path = self.fixture("same.txt", "first")
+        dump = self.external_edit(path, replace_in_place, after="wait:750,autosave,wait:300", idle="0.5")
+        self.assertTrue(dump.startswith("Xfirst\n@caret "))
+        self.assertIn("has changed on disk", dump)
+        self.assertEqual(path.read_bytes(), b"other")
+
+    def test_failed_reload_preserves_dirty_text_and_close_prompt(self):
+        for command, answer in [("revert", "Reload"), ("reopen:UTF-16LE", "Reopen")]:
+            path = self.fixture("gone.txt", "old")
+            dump = self.external_edit(path, Path.unlink, after=command + ",closetab", answers=answer, idle="60")
+            self.assertTrue(dump.startswith("Xold\n@caret "))
+            self.assertIn("Do you want to save the changes made to gone.txt?", dump)
+            self.assertFalse(path.exists())
+
+    def test_changed_html_script_needs_new_permission(self):
+        path = self.fixture("demo.html", '<title>Static</title><script src="asset.js"></script>')
+        script = self.fixture("asset.js", 'document.title="First"')
+        before = f"wait:html,htmloption:javascript,wait:html,open:{self.second}"
+        dump = self.external_edit(path, lambda _: script.write_text('document.title="Second"'),
+                                  before=before, after="tab:1,wait:html,wait:300", args=("-renderMarkdown", "YES"))
+        self.assertIn("@html Static\n", dump)
+
+    def test_external_html_replacement_revokes_javascript(self):
+        path = self.fixture("agent.html", "<title>First</title><script>document.title='Running'</script>")
+        new = "<title>Second</title><script>document.title='Unexpected'</script>"
+        dump = self.external_edit(path, lambda p: p.write_text(new), before="wait:html,htmloption:javascript,wait:html",
+                                  after="wait:400,wait:html", args=("-renderMarkdown", "YES"))
+        self.assertIn("@html Second\n", dump)
 
     def test_manual_save_overwrites_or_recreates_only_when_told_to(self):
         for deleted in (False, True):
@@ -852,6 +933,37 @@ class ViewTests(AppTestCase):
         self.assertTrue(meta.startswith(("4:3" if off else "3:8") + " selection \n"), meta[:100])
         self.assertIn("@table off" if off else "by 0↑ at 2:3 ", self.line(meta, "table"))
 
+    def test_csv_multiple_sort_keys_and_hidden_column(self):
+        path = self.folder / "multiple.csv"
+        data = "id,state,amount\n1,B,20\n2,A,5\n3,B,20\n4,A,15\n5,B,3\n"
+        path.write_text(data)
+        steps = "wait:300,tablesort:2,tablesort:3:+,tablesort:3:+,tablecol:hide:2"
+        _, meta = self.launch(path, steps=steps, args=self.RENDER)
+        table = self.line(meta, "table")
+        self.assertIn("by 1↑,2↓ hidden [2]", table)
+        self.assertIn("5: 4 · A · 15", table)
+        self.assertEqual(path.read_text(), data)
+
+    def test_background_sort_replaces_pending_keys_and_tracks_records(self):
+        path = self.folder / "long.tsv"
+        data = "id\tgroup\n" + "".join(f"{n}\t{n % 2}\n" for n in range(6000, 0, -1))
+        path.write_text(data)
+        steps = "wait:300,tablesort:1,tablesort:2,tablesort:1:+,cellgo:1:1,wait:sort"
+        _, meta = self.launch(path, steps=steps, args=self.RENDER)
+        self.assertIn("by 1↑,0↑ at 3000:1", self.line(meta, "table"))
+        self.assertIn("6000: 2 · 0", self.line(meta, "table"))
+        self.assertEqual(path.read_text(), data)
+
+    def test_scattered_table_clear_updates_the_status_and_autosaves_once_complete(self):
+        source = "id,amount\n" + "".join(f"{n},7\n{n + 1000},7\n" for n in range(1000))
+        path = self.fixture("payments.csv", source)
+        steps = "wait:sort,tablesort:1,wait:sort,cellgo:1:2,cellgo:1000:2:+,tableclear,wait:500"
+        text, meta = self.launch(path, steps=steps, args=(*self.RENDER, "-statusBar", "YES"))
+        self.assertEqual(text, "id,amount\n" + "".join(f"{n},\n{n + 1000},7\n" for n in range(1000)))
+        self.assertEqual(path.read_text(), text)
+        self.assertIn("2000:2", self.line(meta, "status"))
+        self.assertNotIn("Sum", self.line(meta, "status"))
+
     def test_return_to_the_sorted_table_keeps_the_selection_and_scroll(self):
         path = self.folder / "long.csv"
         data = "id,name,tag\n" + "".join(f"{n},Lake,tag\n" for n in range(500, 0, -1))
@@ -900,6 +1012,132 @@ class ViewTests(AppTestCase):
         self.fixture("other.md", "The other file.\n")
         text, meta = self.launch(path, steps="wait:400," + steps, args=self.RENDER, **variables)
         return text, meta
+
+    def test_html_preview_and_source_find_different_text(self):
+        source = '<title>Static</title><p class="hidden-markup">Hello <b>HTML</b></p>'
+        path = self.fixture("test.HTML", source)
+        text, meta = self.launch(path, steps="wait:html", args=self.RENDER, MODEST_FIND="Hello HTML")
+        self.assertIn("@render button", meta)
+        self.assertEqual(self.line(meta, "html"), "@html Static")
+        self.assertNotIn("red", self.line(meta, "find"))
+        self.assertEqual(text, source)
+        _, meta = self.launch(path, steps="wait:html", args=self.RENDER, MODEST_FIND="hidden-markup")
+        self.assertIn("0 results | red", self.line(meta, "find"))
+        _, meta = self.launch(path, args=("-renderMarkdown", "NO"), MODEST_FIND="hidden-markup")
+        self.assertIn("@html off", meta)
+        self.assertIn("@find hidden-markup | 1/1", meta)
+
+    def test_html_preview_follows_tabs_and_ignores_scripts(self):
+        first = self.fixture("one.htm", "<title>One</title><script>document.title='Changed'</script>")
+        second = self.fixture("two.xhtml", "<title>Two</title>")
+        steps = f"open:{second},wait:html,tab:1,wait:html"
+        _, meta = self.launch(first, steps=steps, args=self.RENDER)
+        self.assertEqual(self.line(meta, "html"), "@html One")
+        _, meta = self.launch(first, steps=f"open:{self.second},wait:300", args=self.RENDER)
+        self.assertIn("@html off", meta)
+        self.assertIn("@render no button", meta)
+
+    def test_html_makes_no_http_requests_even_when_scripts_run(self):
+        requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                host = f"http://127.0.0.1:{server.server_port}"
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(host + "/control", timeout=5) as response:
+                    self.assertEqual(response.status, 204)
+                self.assertEqual(requests, ["/control"])
+                path = self.fixture("network.html", f"""<!doctype html><title>Static</title>
+                    <link rel="stylesheet" href="{host}/style.css"><script src="{host}/app.js"></script>
+                    <img src="{host}/image.png"><iframe src="{host}/frame"></iframe>
+                    <form action="{host}/form" method="post"></form>
+                    <script>
+                    document.title = "Running";
+                    fetch("{host}/fetch").catch(() => document.title = "Blocked");
+                    document.forms[0].submit();
+                    </script>""")
+                for extra, title in [("", "Static"), (",htmloption:javascript,wait:html", "Blocked")]:
+                    with self.subTest(title=title):
+                        _, meta = self.launch(path, steps="wait:html" + extra + ",wait:450",
+                                              args=self.RENDER, autosave=False)
+                        self.assertEqual(self.line(meta, "html"), "@html " + title)
+                        self.assertEqual(requests, ["/control"])
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(requests, ["/control"])
+
+    def test_html_javascript_is_opt_in_for_one_open_document(self):
+        source = "<title>Static</title><script>document.title='Interactive'</script>"
+        first = self.fixture("first.html", source)
+        other = self.fixture("other.html", source)
+        enable = "wait:html,htmloption:javascript,wait:html"
+        for extra, title in [
+            ("", "Interactive"),
+            (",htmloption:javascript,wait:html", "Static"),
+            (f",open:{other},wait:html", "Static"),
+            (f",open:{other},wait:html,tab:1,wait:html", "Interactive"),
+            (f",open:{other},wait:html,tab:1,closetab,open:{first},wait:html", "Static"),
+        ]:
+            with self.subTest(extra=extra):
+                text, meta = self.launch(first, steps=enable + extra, args=self.RENDER, autosave=False)
+                self.assertEqual(self.line(meta, "html"), "@html " + title)
+                self.assertEqual(text, source)
+                self.assertEqual(first.read_text(), source)
+
+    def test_html_options_apply_together_in_the_current_tab(self):
+        source = """<!doctype html><style>p { display: none }</style><p>Text</p>
+        <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='23' height='45'/%3E">
+        <script>window.onload = () => {
+            document.title = getComputedStyle(document.querySelector('p')).display + '-' + document.images[0].naturalWidth
+        }</script>"""
+        page = self.fixture("options.html", source)
+        steps = "wait:html,htmloption:javascript,wait:html,htmloption:styles,wait:html,htmloption:images,wait:html"
+        for extra, title in [("", "block-0"), (",htmloption:styles,wait:html", "none-0"),
+                             (",htmloption:images,wait:html", "block-23")]:
+            with self.subTest(extra=extra):
+                text, meta = self.launch(page, steps=steps + extra, args=self.RENDER, autosave=False)
+                self.assertEqual(self.line(meta, "html"), "@html " + title)
+                self.assertEqual(text, source)
+
+    def test_large_html_uses_source_until_preview_is_requested(self):
+        source = "<title>Large</title><!--" + "x" * (4 << 20) + "-->"
+        path = self.fixture("large.html", source)
+        steps = "wait:800,toolbarpress:render,wait:html"
+        text, meta = self.launch(path, steps=steps, args=self.RENDER, autosave=False)
+        self.assertEqual(self.line(meta, "html"), "@html Large")
+        self.assertEqual(text, source)
+
+    def test_html_toolbar_previews_the_unsaved_buffer(self):
+        source = "<title>Page</title><script>document.title='Ran'</script>"
+        path = self.fixture("draft.html", source)
+        _, initial = self.launch(path, autosave=False)
+        toggle = "toolbarpress:render,wait:150,"
+        start = toggle if self.line(initial, "html") == "@html off" else ""
+        enable = "wait:html,htmloption:javascript,wait:html,"
+        steps = start + enable + toggle + "goto:1:8,type:Draft," + toggle + "wait:html"
+        try:
+            text, meta = self.launch(path, steps=steps, autosave=False)
+            # Editing the source must revoke permission before the next preview.
+            self.assertEqual(self.line(meta, "html"), "@html DraftPage")
+            self.assertEqual(text, source.replace("Page", "DraftPage"))
+            self.assertEqual(path.read_text(), source)
+        finally:
+            if start:
+                self.launch(path, steps=toggle, autosave=False)
 
     def test_markdown_is_a_page_only_while_rendering_is_on(self):
         text, meta = self.page("wait:100")
@@ -1022,6 +1260,8 @@ class ViewTests(AppTestCase):
         path = self.fixture("doc.md", self.MARKDOWN)
         _, meta = self.launch(path, steps="wait:400", args=(*self.RENDER, "-pageSize", "18"))
         self.assertIn("text 18 pt", meta)
+        _, meta = self.launch(path, steps="wait:400", args=(*self.RENDER, "-pageSize", "13.54"))
+        self.assertIn("text 13.5 pt", meta)
         _, meta = self.launch(path, steps="wait:400", args=(*self.RENDER, "-pageSize", "99"))
         self.assertIn("text 24 pt", meta)   # kept within the range
 
@@ -1039,7 +1279,7 @@ class RunTests(AppTestCase):
         line = self.run_line(meta)
         self.assertTrue(line.startswith("@run [/bin/sh ./'go.sh'] button ran in "), line)
         command = Path(line.rsplit(" via ", 1)[1])
-        self.assertEqual(command.read_text().splitlines()[1], f"cd '{self.folder}' || exit")
+        self.assertEqual(command.read_text().splitlines()[2], f"cd '{self.folder}' || exit")
         self.assertTrue(os.access(command, os.X_OK))
         text, meta = self.launch(path, steps="goto:2:1,type:# ,run,wait:300", autosave=False)
         self.assertEqual(path.read_text(), "#!/bin/sh\n# echo hi\n")   # what runs is what is on the screen
@@ -2149,6 +2389,37 @@ def Xform "Group" {
         _, meta = self.launch(path, steps=steps, args=self.RENDER)
         self.assertIn("OBJ, 100% yaw 0.55 pitch 0.35 pan 0.000 0.000 solid dark", meta)
 
+    def test_glb_and_external_gltf_use_the_same_viewer(self):
+        vertices = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+        scene = dict(asset={"version": "2.0"}, scenes=[{"nodes": [0]}], nodes=[{"mesh": 0}],
+                     meshes=[{"primitives": [{"attributes": {"POSITION": 0}}]}],
+                     buffers=[{"byteLength": len(vertices)}], bufferViews=[{"buffer": 0, "byteLength": len(vertices)}],
+                     accessors=[{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                                 "min": [0, 0, 0], "max": [1, 1, 0]}])
+        chunk = json.dumps(scene).encode()
+        chunk += b" " * (-len(chunk) % 4)
+        glb = self.folder / "triangle.GLB"
+        glb.write_bytes(struct.pack("<4s3I4s", b"glTF", 2, 28 + len(chunk) + len(vertices), len(chunk), b"JSON")
+                        + chunk + struct.pack("<I4s", len(vertices), b"BIN\0") + vertices)
+        _, meta = self.launch(glb, steps="wait:1100,toolbarpress:modelwire", args=("-renderMarkdown", "NO"))
+        self.assertIn("@model 1 meshes, 3 vertices, GLB", meta)
+        self.assertIn("wireframe light", meta)
+        self.assertIn("@render no button", meta)
+
+        scene["buffers"][0]["uri"] = "mesh.bin"
+        (self.folder / "mesh.bin").write_bytes(vertices)
+        gltf = self.fixture("triangle.gltf", json.dumps(scene))
+        # A forced -renderMarkdown would override the toolbar. Toggle twice to restore the initial mode.
+        text, initial = self.launch(gltf, steps="wait:1100")
+        _, switched = self.launch(gltf, steps="wait:300,toolbarpress:render,wait:1100")
+        self.launch(gltf, steps="wait:300,toolbarpress:render,wait:200")
+        preview, source = (switched, initial) if "@model off" in initial else (initial, switched)
+        self.assertIn("@model 1 meshes, 3 vertices, GLTF", preview)
+        self.assertIn("@render button", preview)
+        self.assertIn("@model off", source)
+        self.assertIn("@language json", source)
+        self.assertEqual(text, gltf.read_text())
+
     def test_binary_stl_shows_the_model_even_with_formatting_off(self):
         path = self.folder / "triangle.stl"
         data = bytes(80) + struct.pack("<I12fH", 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0)
@@ -2173,6 +2444,291 @@ def Xform "Group" {
         self.assertIn("@model failed", meta)
         self.assertIn("@render button", meta)
         self.assertEqual(text, path.read_text())
+
+
+class DatabaseTests(AppTestCase):
+    def database(self):
+        path = self.folder / "ledger.sqlite"
+        db = sqlite3.connect(path)
+        db.executescript("""
+            CREATE TABLE ledger(id INTEGER PRIMARY KEY, label TEXT, payload TEXT);
+            WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id < 10001)
+            INSERT INTO ledger SELECT id, CASE id%2 WHEN 0 THEN 'Blue' ELSE 'Orange' END, '{"n":1}' FROM seq;
+            CREATE VIEW first_row AS SELECT * FROM ledger WHERE id=1;
+        """)
+        db.close()
+        return path
+
+    def test_cell_preview_skips_scalars_and_keeps_explicit_view_value(self):
+        path = self.database()
+        for column, preview in [(0, False), (1, False), (2, True)]:
+            with self.subTest(column=column):
+                _, meta = self.launch(path, steps=f"wait:db,db:open:{column},wait:db")
+                self.assertIn(f"cell 0:{column} ", meta)
+                self.assertEqual("@cellPreview" in meta, preview)
+        _, meta = self.launch(path, steps="wait:db,db:open:1,db:view,wait:db")
+        self.assertIn("@cellPreview", meta)
+
+    def test_previous_page_from_a_single_row_tail_in_a_wide_table(self):
+        path = self.folder / "wide.sqlite"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE wide(id INTEGER PRIMARY KEY," + ",".join(f"c{i}" for i in range(512)) + ")")
+            db.executemany("INSERT INTO wide(id) VALUES (?)", [(i,) for i in range(1, 1002)])
+        db.close()
+        steps = "wait:db,db:pagesize:500,db:page:3,wait:200,wait:db,db:previous,wait:200,wait:db"
+        _, meta = self.launch(path, steps=steps)
+        self.assertIn("@database wide data 1001x513 page 2 / 3", meta)
+        self.assertIn("cell 500:0 501", meta)
+
+    def test_page_sizes_keep_the_current_record_and_fetch_only_visible_blocks(self):
+        path = self.database()
+        with sqlite3.connect(path) as db:
+            db.execute("""WITH RECURSIVE seq(id) AS (SELECT 10002 UNION ALL SELECT id+1 FROM seq WHERE id < 250001)
+                          INSERT INTO ledger(id) SELECT id FROM seq""")
+        db.close()
+        steps = "wait:db,db:pagesize:100000,db:next,wait:200,wait:db"
+        _, meta = self.launch(path, steps=steps)
+        self.assertIn("page 2 / 3 cached [389, 390, 391] cell 100000:0 100001", meta)
+        self.assertIn("@pageSize 100000", meta)
+        _, meta = self.launch(path, steps=steps + ",db:pagesize:10000,db:previous,wait:150,wait:db,db:pagesize:5000")
+        self.assertIn("page 19 / 51", meta)
+        self.assertIn("cell 90000:0 90001", meta)
+        self.assertIn("@pageSize 5000", meta)
+
+    def test_page_size_stays_with_the_database_tab(self):
+        path = self.database()
+        # A database opened over a blank document yields that tab to the next text file.
+        steps = f"open:{path},wait:db,db:pagesize:500,open:{self.second},wait:200,tab:1,wait:db"
+        _, meta = self.launch(self.first, steps=steps)
+        self.assertIn("page 1 / 21", meta)
+        self.assertIn("@pageSize 500", meta)
+
+    def test_reverse_direction_and_refilter_during_sorted_page_loads(self):
+        path = self.database()
+        steps = ("wait:db,db:sort:0,db:sort:0,wait:db,db:page:9,wait:60,db:page:2,wait:60,"
+                 "db:where:id % 2 = 0,wait:db,db:page:4,wait:150,wait:db")
+        _, meta = self.launch(path, steps=steps)
+        self.assertIn("ledger data 5000x3 page 4 / 5 cached [10, 11, 12] cell 3000:0 4000", meta)
+
+    def test_pagination_evicts_old_pages_and_keeps_source_intact(self):
+        path = self.database()
+        original = path.read_bytes()
+        _, meta = self.launch(path, steps="wait:db,db:page:11,wait:100,wait:db", args=("-statusBar", "YES"))
+        self.assertRegex(meta, r"@database ledger data 10001x3 page 11 / 11 cached \[(37, )?38, 39\] cell 10000:0 10001")
+        self.assertIn("Read-only", meta)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(Path(str(path) + "-wal").exists())
+
+    def test_filter_sort_and_scroll_share_one_result(self):
+        path = self.database()
+        _, meta = self.launch(path, steps="wait:db,db:where:label = 'Orange',db:where:label = 'Blue',db:sort:0,db:sort:0,wait:db,"
+                                          "db:page:3,wait:100,wait:db")
+        self.assertIn("@database ledger data 5000x3 page 3 / 5", meta)
+        self.assertIn("cell 2000:0 6000", meta)
+        _, meta = self.launch(path, steps="wait:db,db:scroll:8000,wait:100,wait:db")
+        self.assertIn("page 9 / 11 cached [30, 31, 32]", meta)
+
+    def test_switch_table_cancels_pending_filter_and_shows_schema(self):
+        path = self.database()
+        _, meta = self.launch(path, steps="wait:db,db:where:label = 'absent',db:table:first_row,wait:db,db:structure,wait:250")
+        self.assertIn("@database first_row data 1x3 page 1 / 1 cached [0] cell 0:0 1", meta)
+        self.assertIn("@structure id\tINTEGER | label\tTEXT | payload\tTEXT", meta)
+
+    def test_header_visibility_survives_paging_sort_filter_and_structure(self):
+        path = self.database()
+        original = path.read_bytes()
+        _, meta = self.launch(path, steps="wait:db,db:hide:0,db:toggle:2,db:hide:1,db:where:label = 'Blue',wait:db,"
+                                          "db:sort:0,wait:db,db:page:2,wait:db,db:structure,wait:100",
+                              args=("-statusBar", "YES"))
+        self.assertIn("1 column | 1001:1 | Read-only", meta)
+        self.assertIn("@database ledger data 5000x3 page 2 / 5", meta)
+        self.assertIn("cell 1000:1 Blue hidden [0, 2]", meta)
+        self.assertIn("@structure id\tINTEGER | label\tTEXT | payload\tTEXT", meta)
+        self.assertIn("payload\tTEXT", meta)
+        _, meta = self.launch(path, steps="wait:db,db:where:id < 0,wait:db")
+        self.assertIn("@database ledger data 0x3", meta)
+        _, meta = self.launch(path, steps="wait:db,db:toggle:0,db:toggle:2,db:toggle:0,db:where:id < 0,wait:db,"
+                                          "db:where:label = 'Blue',wait:db")
+        self.assertIn("@database ledger data 5000x3", meta)
+        self.assertIn("cell 0:0 2 hidden [2]", meta)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_reset_columns_and_switch_tables(self):
+        path = self.database()
+        _, meta = self.launch(path, steps="wait:db,db:hide:0,db:hide:2,db:show")
+        self.assertNotIn(" hidden ", next(line for line in meta.splitlines() if line.startswith("@database ")))
+        _, meta = self.launch(path, steps="wait:db,db:hide:0,db:structure,db:table:first_row,wait:db")
+        self.assertNotIn("@structure ", meta)
+        self.assertIn("@database first_row data 1x3", meta)
+        self.assertNotIn(" hidden ", next(line for line in meta.splitlines() if line.startswith("@database ")))
+
+    def test_structure_on_empty_table_shows_only_names_and_types(self):
+        path = self.folder / "empty.sqlite"
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE places(id INTEGER, code TEXT NOT NULL DEFAULT 'ES', PRIMARY KEY(code, id))")
+        db.close()
+        _, meta = self.launch(path, steps="wait:db,db:structure,wait:100")
+        self.assertIn("@database places data 0x2", meta)
+        self.assertIn("@structure id\tINTEGER | code\tTEXT", meta.splitlines())
+
+    def test_structure_omits_indexes_and_keeps_untyped_fields(self):
+        path = self.database()
+        db = sqlite3.connect(path)
+        db.executescript("""
+            CREATE UNIQUE INDEX by_label ON ledger(label, id DESC);
+            CREATE INDEX active ON ledger(lower(label)) WHERE id > 10;
+            CREATE TABLE notes(title, cost DECIMAL(8,2) DEFAULT 0);
+        """)
+        db.close()
+        steps = "wait:db,db:hide:1,db:structure,wait:db"
+        _, meta = self.launch(path, steps=steps)
+        self.assertIn("@structure id\tINTEGER | label\tTEXT | payload\tTEXT", meta.splitlines())
+        _, meta = self.launch(path, steps=steps + ",db:table:notes,wait:db,db:structure,wait:db")
+        self.assertIn("@structure title | cost\tDECIMAL(8,2)", meta.splitlines())
+
+    def test_structure_switches_to_stored_sql_and_back(self):
+        path = self.database()
+        db = sqlite3.connect(path)
+        db.execute("""CREATE TABLE notes (
+            id INTEGER PRIMARY KEY, -- external ID
+            label TEXT DEFAULT 'café' CHECK (length(label) < 80)
+        )""")
+        definition = db.execute("SELECT sql FROM sqlite_schema WHERE name = 'notes'").fetchone()[0]
+        db.close()
+        original = path.read_bytes()
+        steps = "wait:db,db:table:notes,wait:db,db:structure,wait:db,db:structure:sql"
+        _, meta = self.launch(path, steps=steps + ",wait:300")
+        self.assertIn("@structureSwitch top 10 right 10", meta)
+        self.assertIn("@schemaSQL " + definition.replace("\n", " | "), meta)
+        self.assertRegex(meta, r"@schemaColors ([3-9]|[1-9][0-9]+)\b")
+        _, meta = self.launch(path, steps=steps + ",db:structure:summary,wait:300")
+        self.assertIn("@structureSwitch top 10 right 10", meta)
+        self.assertIn("@structure id\tINTEGER | label\tTEXT", meta)
+        self.assertNotIn("@schemaSQL", meta)
+        _, meta = self.launch(path, steps=steps + ",db:table:first_row,wait:db,db:structure,wait:db,db:structure:sql")
+        self.assertIn("@schemaSQL CREATE VIEW first_row AS SELECT * FROM ledger WHERE id=1", meta)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_header_menu_adds_reverses_and_removes_secondary_sort(self):
+        path = self.database()
+        original = path.read_bytes()
+        first = "wait:db,db:sortmenu:1:Sort Ascending,wait:db"
+        second = first + ",db:sortmenu:0:Add to Sort (Descending),wait:db"
+        # Blue (even IDs) before Orange (odd IDs), largest ID first inside each group.
+        _, meta = self.launch(path, steps=second)
+        self.assertIn("cell 0:0 10000", meta)
+        _, meta = self.launch(path, steps=second + ",db:page:2,wait:100,wait:db")
+        self.assertIn("cell 1000:0 8000", meta)
+        _, meta = self.launch(path, steps=second + ",db:sortmenu:0:Sort Ascending,wait:db")
+        self.assertIn("cell 0:0 2", meta)
+        _, meta = self.launch(path, steps=second + ",db:sortmenu:1:Remove from Sort,wait:db")
+        self.assertIn("cell 0:0 10001", meta)
+        _, meta = self.launch(path, steps=second + ",db:sortmenu:1:Clear Sorting,wait:db")
+        self.assertIn("cell 0:0 1", meta)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_manual_where_with_sort_across_pages(self):
+        path = self.database()
+        original = path.read_bytes()
+        steps = ("wait:db,db:where:WHERE id BETWEEN 20 AND 9999 AND label LIKE 'Bl%',"
+                 "db:sort:1,db:then:0,db:then:0,wait:db,db:page:2,wait:100,wait:db")
+        _, meta = self.launch(path, steps=steps)
+        self.assertIn("@database ledger data 4990x3 page 2 / 5", meta)
+        self.assertIn("cell 1000:0 7998", meta)
+        _, meta = self.launch(path, steps=steps + ",db:where:id BETWEEN 20 AND 9999,wait:db,db:structure,db:structure,wait:db")
+        self.assertNotIn("@structure ", meta)
+        self.assertIn("@database ledger data 9980x3", meta)
+        self.assertIn("cell 0:0 9998", meta)
+        _, meta = self.launch(path, steps="wait:db,db:where:id < 5,wait:db,db:clear,wait:db")
+        self.assertIn("@database ledger data 10001x3", meta)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_where_error_correction_and_table_reset(self):
+        path = self.database()
+        steps = "wait:db,db:hide:1,db:where:no_such_column = 1,wait:db"
+        _, meta = self.launch(path, steps=steps)
+        self.assertIn("no such column", meta)
+        _, meta = self.launch(path, steps=steps + ",db:where:label = 'Blue' AND id < 8,wait:db")
+        self.assertIn("@database ledger data 3x3", meta)
+        self.assertIn("cell 0:0 2 hidden [1]", meta)
+        _, meta = self.launch(path, steps="wait:db,db:where:label IS NULL,wait:db")
+        self.assertIn("No matching rows", meta)
+        _, meta = self.launch(path, steps="wait:db,db:where:id > 10,wait:db,db:table:first_row,wait:db")
+        self.assertIn("@database first_row data 1x3", meta)
+
+    def test_text_database_extension_stays_editable(self):
+        path = self.fixture("notes.db", "ordinary text")
+        text, meta = self.launch(path, steps="goto:1:1,type:X")
+        self.assertEqual(text, "Xordinary text")
+        self.assertNotIn("@database", meta)
+
+
+class FontPreviewTests(AppTestCase):
+    fonts = Path("/System/Library/Fonts")
+
+    def test_collection_face_and_sample_leave_file_untouched(self):
+        path = self.folder / "Collection.TTC"
+        original = (self.fonts / "Helvetica.ttc").read_bytes()
+        path.write_bytes(original)
+        _, meta = self.launch(path, steps="wait:font,font:sample:Привет Modest!,font:face:2", args=("-statusBar", "YES"))
+        self.assertIn("@status Helvetica · Bold · ", meta)
+        self.assertRegex(meta, r"glyphs \| face 2/\d+ \| specimen \| top 0 \| Привет Modest!")
+        self.assertIn("@render no button", meta)
+        self.assertEqual(original, path.read_bytes())
+
+    def test_variable_font_weight_changes_the_rendered_specimen(self):
+        path = self.fonts / "NewYork.ttf"
+        def render(weight):
+            snapshot = self.work / f"weight-{weight}"
+            _, meta = self.launch(path, steps=f"wait:font,font:weight:{weight}", MODEST_SNAPSHOT=str(snapshot))
+            self.assertIn(f"New York · {weight} · ", meta)
+            return Path(str(snapshot) + ".font.png").read_bytes()
+        self.assertNotEqual(render(500), render(800))
+
+    def test_sample_field_updates_as_you_type_and_clearing_restores_default_specimen(self):
+        path = self.fonts / "Monaco.ttf"
+
+        def render(name, steps):
+            snapshot = self.work / name
+            _, meta = self.launch(path, steps="wait:font" + steps, MODEST_SNAPSHOT=str(snapshot))
+            self.assertNotIn("@asked", meta)
+            return Path(str(snapshot) + ".font.png").read_bytes()
+
+        default = render("default", "")
+        self.assertNotEqual(default, render("custom", ",font:sample:Modest"))
+        self.assertEqual(default, render("cleared", ",font:sample:Modest,font:sample:"))
+
+    def test_glyph_grid_scrolls_and_keeps_the_sample_when_returning_to_the_specimen(self):
+        path = self.fonts / "Monaco.ttf"
+        _, meta = self.launch(path, steps="wait:font,font:glyphs,font:end")
+        self.assertRegex(meta, r"@font Monaco .*glyphs \| top [1-9]")
+        _, meta = self.launch(path, steps="wait:font,font:sample:Example,font:glyphs,font:end,font:specimen")
+        self.assertIn("specimen | top 0 | Example\n", meta)
+
+    def test_font_in_the_tree_gives_way_to_text(self):
+        path = self.folder / "a.ttf"
+        path.write_bytes((self.fonts / "Apple Braille.ttf").read_bytes())
+        steps = f"open:{self.folder},wait:400,tree:a.ttf,wait:font"
+        _, meta = self.launch(steps=steps)
+        self.assertRegex(meta, r"@font Apple Braille .*\| glyphs \|")
+        text, meta = self.launch(steps=steps + ",tree:first.txt,wait:300")
+        self.assertIn("@font off", meta)
+        self.assertEqual(text, "Alpha beta\r\nalpha\r\n")
+
+    def test_oversize_font_is_rejected_without_registration(self):
+        path = self.folder / "large.ttf"
+        path.write_bytes((self.fonts / "Monaco.ttf").read_bytes())
+        with path.open("r+b") as file:
+            file.truncate((128 << 20) + 1)
+        _, meta = self.launch(path, steps="wait:font")
+        self.assertIn("@font failed", meta)
+
+    def test_bad_font_does_not_open_as_editable_text(self):
+        path = self.fixture("broken.woff2", "invalid font")
+        text, meta = self.launch(path, steps="wait:font")
+        self.assertIn("@font failed", meta)
+        self.assertEqual(text, "")
+        self.assertEqual(path.read_text(), "invalid font")
 
 
 class PictureTests(AppTestCase):
@@ -2290,6 +2846,18 @@ class PictureTests(AppTestCase):
         drawing = self.folder / "d.svg"
         drawing.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>')
         self.assertIn("@render button", self.show(drawing))
+
+    def test_oversize_picture_is_rejected_on_launch_and_open(self):
+        path = self.folder / "large.png"
+        path.write_bytes(png(40, 20))
+        with path.open("r+b") as file:
+            file.truncate((256 << 20) + 1)
+        for initial, steps in [(path, "wait:500"), (self.first, f"open:{path},wait:500")]:
+            with self.subTest(initial=initial.name):
+                _, meta = self.launch(initial, steps=steps)
+                self.assertIn("@picture off", meta)
+                self.assertIn("@notice large.png:", meta)
+                self.assertEqual(path.stat().st_size, (256 << 20) + 1)
 
     def test_a_file_that_is_no_picture_says_it_is_not_text(self):
         path = self.folder / "broken.png"

@@ -10,10 +10,19 @@ struct PictureSource: @unchecked Sendable {
     var format = ""
     var frames = 1
 
+    // A picture must not pass through the full text reader before the preview
+    // can enforce its own size limit. Keep SVG and mislabeled text editable.
+    static func binary(_ url: URL) -> Bool {
+        guard PictureCanvas.extensions.contains(url.pathExtension.lowercased()),
+              let prefix = DocumentFile.prefix(url, count: FileEncoding.binaryProbeBytes) else { return false }
+        return !FileEncoding.isText(prefix)
+    }
+
     static func read(_ url: URL, data: Data? = nil, density: Double, maxPixels: Int? = nil) -> PictureSource? {
+        guard let data = data ?? (try? DocumentFile.read(url, limit: 256 << 20)) else { return nil }
         var result = PictureSource()
         if url.pathExtension.lowercased() == "svg" {
-            let image = if let data { NSImage(data: data) } else { NSImage(contentsOf: url) }
+            let image = NSImage(data: data)
             if let image, image.size.width >= 1, image.size.height >= 1 {
                 guard image.size.width * density < Double(Int.max), image.size.height * density < Double(Int.max) else { return nil }
                 result.vector = image
@@ -22,7 +31,7 @@ struct PictureSource: @unchecked Sendable {
                 result.format = "SVG"
             }
         } else {
-            let source = if let data { CGImageSourceCreateWithData(data as CFData, nil) } else { CGImageSourceCreateWithURL(url as CFURL, nil) }
+            let source = CGImageSourceCreateWithData(data as CFData, nil)
             guard let source, CGImageSourceGetCount(source) > 0 else { return nil }
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
             let side = max(properties?[kCGImagePropertyPixelWidth] as? Int ?? 0, properties?[kCGImagePropertyPixelHeight] as? Int ?? 0)
@@ -31,7 +40,7 @@ struct PictureSource: @unchecked Sendable {
             if let maxPixels {
                 let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
                 let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
-                guard height > 0, width <= maxPixels / height else { return nil }
+                guard width > 0, height > 0, width <= maxPixels / height else { return nil }
             }
             if side > 0, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
                 result.raster = image
@@ -46,7 +55,7 @@ struct PictureSource: @unchecked Sendable {
     }
 
     func bitmap(x: Int, y: Int, w: Int, h: Int, zoom: Double, offset: CGPoint = .zero) -> [UInt8]? {
-        guard w > 0, h > 0 else { return nil }
+        guard w > 0, h > 0, w <= 64_000_000 / h else { return nil }
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         let shownW = Double(self.w) * zoom, shownH = Double(self.h) * zoom
         let whole = CGRect(x: offset.x - Double(x), y: Double(y + h) - shownH - offset.y, width: shownW, height: shownH)   // (a bitmap's origin is its bottom)
@@ -130,6 +139,14 @@ struct PictureSource: @unchecked Sendable {
         super.init()
         load()
     }
+    init(preview image: PictureSource, url: URL) {
+        self.url = url
+        source = image
+        pixels = (image.w, image.h)
+        format = image.format
+        frames = image.frames
+        super.init()
+    }
     init(comparing pair: ImageComparison) {
         url = pair.url
         comparison = pair
@@ -147,7 +164,7 @@ struct PictureSource: @unchecked Sendable {
     private func load() {
         let url = url, density = Double(window?.backingScaleFactor ?? Boot.scale)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let read = PictureSource.read(url, density: density)
+            let read = PictureSource.read(url, density: density, maxPixels: 64_000_000)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -417,12 +434,12 @@ struct PictureSource: @unchecked Sendable {
                 }
             }
         }
-        if let thumbDown { inst.append(contentsOf: down.fill(edge: viewW, thumb: thumbDown, ink: theme.fg, scale: scale)) }
+        if let thumbDown { down.fill(&inst, edge: viewW, thumb: thumbDown, ink: theme.fg, scale: scale) }
         if let thumbAcross {
-            inst.append(contentsOf: across.fill(edge: viewH, thumb: thumbAcross, ink: theme.fg, scale: scale, across: true))
+            across.fill(&inst, edge: viewH, thumb: thumbAcross, ink: theme.fg, scale: scale, across: true)
             if mode == .split {
                 let other = (at: thumbAcross.at + viewW - roomW, length: thumbAcross.length)
-                inst.append(contentsOf: across.fill(edge: viewH, thumb: other, ink: theme.fg, scale: scale, across: true))
+                across.fill(&inst, edge: viewH, thumb: other, ink: theme.fg, scale: scale, across: true)
             }
         }
         let batched = batches.reduce(0) { $0 + $1.count }

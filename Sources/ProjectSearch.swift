@@ -503,7 +503,7 @@ private final class ResultCell: NSTableCellView {
         previewRequest += 1
         let request = previewRequest, url = root.appendingPathComponent(path)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), let text = TextBuffer.decode(data) else { return }
+            guard let data = try? DocumentFile.Directory(root)?.read(path, limit: TextSearch.biggest), let text = TextBuffer.decode(data) else { return }
             let language = Language(url: url, lines: text.buffer.lines)
             DispatchQueue.main.async {
                 guard let self, self.previewRequest == request, let preview = self.preview else { return }

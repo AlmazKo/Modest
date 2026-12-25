@@ -55,7 +55,7 @@ struct PictureInfo {
         var rows = [Row]()
         func add(_ name: String, _ value: String?) { if let value, !value.isEmpty { rows.append(Row(name: name, value: value)) } }
         let w = properties[kCGImagePropertyPixelWidth as String] as? Int ?? 0, h = properties[kCGImagePropertyPixelHeight as String] as? Int ?? 0
-        let million = Double(w * h) / 1_000_000
+        let million = Double(w) * Double(h) / 1_000_000
         add(String(localized: .pictureInfoDimensions), "\(w) × \(h) px" + (million >= 1 ? String(format: " (%.1f MP)", million) : ""))
         if let x = properties[kCGImagePropertyDPIWidth as String] as? Double, let y = properties[kCGImagePropertyDPIHeight as String] as? Double {
             add(String(localized: .pictureInfoResolution), x == y ? "\(number(x)) dpi" : "\(number(x)) × \(number(y)) dpi")
@@ -68,7 +68,9 @@ struct PictureInfo {
             add(String(localized: .pictureInfoOrientation), ["", "", "Mirrored", "Rotated 180°", "Mirrored, rotated 180°", "Mirrored, rotated 90° left", "Rotated 90° right", "Mirrored, rotated 90° right", "Rotated 90° left"][turn])
         }
         let count = CGImageSourceGetCount(source)
-        if count > 1 {
+        if count > 4096 {
+            add(String(localized: .pictureInfoFrames), String(count))
+        } else if count > 1 {
             let each = (0..<count).map { CGImageSourceCopyPropertiesAtIndex(source, $0, nil) as? [String: Any] ?? [:] }
             if properties[kCGImagePropertyGIFDictionary as String] != nil {
                 let time = each.reduce(0.0) { sum, one in
@@ -106,9 +108,11 @@ struct PictureInfo {
     }
 
     /// A value as a line of text: a few of them the way a camera's are read, the rest as they are.
-    static func shown(_ value: Any, named name: String = "") -> String {
+    static func shown(_ value: Any, named name: String = "", depth: Int = 0) -> String {
+        guard depth < 32 else { return "…" }
         if let seconds = value as? Double, name == "ExposureTime", seconds > 0 {
-            return seconds < 1 ? "1/\(Int((1 / seconds).rounded())) s" : "\(number(seconds)) s"
+            if seconds < 1, let denominator = Int(exactly: (1 / seconds).rounded()) { return "1/\(denominator) s" }
+            return "\(number(seconds)) s"
         }
         if let f = value as? Double, name == "FNumber" { return "f/\(number(f))" }
         if let mm = value as? Double, name == "FocalLength" || name == "FocalLenIn35mmFilm" { return "\(number(mm)) mm" }
@@ -118,8 +122,8 @@ struct PictureInfo {
         case let n as NSNumber:
             if CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue ? "Yes" : "No" }
             return number(n.doubleValue)
-        case let list as [Any]: return clipped(list.map { shown($0) }.joined(separator: ", "))
-        case let block as [String: Any]: return clipped(block.sorted { $0.key < $1.key }.map { "\(words($0.key)): \(shown($0.value, named: $0.key))" }.joined(separator: "; "))
+        case let list as [Any]: return clipped(list.prefix(301).map { shown($0, depth: depth + 1) }.joined(separator: ", "))
+        case let block as [String: Any]: return clipped(block.sorted { $0.key < $1.key }.prefix(301).map { "\(words($0.key)): \(shown($0.value, named: $0.key, depth: depth + 1))" }.joined(separator: "; "))
         default: return clipped(String(describing: value))
         }
     }

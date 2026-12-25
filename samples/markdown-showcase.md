@@ -200,7 +200,7 @@ A picture on the web is not fetched — the page does not go to the network:
 ## Links
 
 - To a file beside this one: [sample.md](sample.md), [sample.json](sample.json)
-- To a file above: [the rules for agents](../AGENTS.md), [the README](../README.md)
+- To a file above: [the changelog](../CHANGELOG.md), [the README](../README.md)
 - To a heading of this page: [back to Tables](#tables), [to the top](#markdown-showcase)
 - To the web: [example.com](https://example.com "with a title")
 - An address written out: https://example.com/a/b?c=d, and one in brackets: <https://example.com>

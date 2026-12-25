@@ -3,9 +3,11 @@ import AppKit
 private extension NSToolbarItem.Identifier {
     static let outline = NSToolbarItem.Identifier("outline")
     static let render = NSToolbarItem.Identifier("render")
+    static let htmlOptions = NSToolbarItem.Identifier("htmlOptions")
     static let run = NSToolbarItem.Identifier("run")
     static let tableFormat = NSToolbarItem.Identifier("tableformat")
     static let addRow = NSToolbarItem.Identifier("addrow")
+    static let fontPreview = NSToolbarItem.Identifier("fontPreview")
     static let model = NSToolbarItem.Identifier("model")
     static let picture = NSToolbarItem.Identifier("picture")
     static let treeOptions = NSToolbarItem.Identifier("treeOptions")
@@ -20,7 +22,30 @@ private extension NSToolbarItem.Identifier {
 /// distances only: items side by side share one capsule, and its `.space` sets them a button's width apart.
 /// A view of ours stands as near its neighbours as we make it wide.
 final class DiscItem: NSToolbarItem {
-    private let button = NSButton()
+    private let button = DiscItem.makeButton()
+    private var spinner: NSProgressIndicator?
+
+    func setBusy(_ busy: Bool) {
+        guard busy != (spinner != nil) else { return }
+        if busy {
+            let indicator = NSProgressIndicator()
+            indicator.style = .spinning
+            indicator.controlSize = .small
+            indicator.sizeToFit()
+            indicator.frame.origin = NSPoint(x: button.bounds.midX - indicator.frame.width / 2,
+                                             y: button.bounds.midY - indicator.frame.height / 2)
+            button.image = nil
+            button.addSubview(indicator)
+            indicator.startAnimation(nil)
+            spinner = indicator
+        } else {
+            spinner?.stopAnimation(nil)
+            spinner?.removeFromSuperview()
+            spinner = nil
+            reshape()
+        }
+    }
+
     /// Set: a press opens it under the button, as a pull-down would.
     var menu: NSMenu?
     /// A menu made as the button is pressed. A pull-down normally adds an arrow beside its symbol.
@@ -59,13 +84,18 @@ final class DiscItem: NSToolbarItem {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 6), in: button)
     }
 
-    override init(itemIdentifier: NSToolbarItem.Identifier) {
-        super.init(itemIdentifier: itemIdentifier)
-        let side = DiscItem.side, gap = DiscItem.gap   // the bar adds some 7 pt of its own between two items
+    static func makeButton() -> NSButton {
+        let button = NSButton(frame: NSRect(x: 0, y: 0, width: side, height: side))
         button.bezelStyle = .glass
         button.borderShape = .circle
         button.imagePosition = .imageOnly
         button.title = ""
+        return button
+    }
+
+    override init(itemIdentifier: NSToolbarItem.Identifier) {
+        super.init(itemIdentifier: itemIdentifier)
+        let side = DiscItem.side, gap = DiscItem.gap   // the bar adds some 7 pt of its own between two items
         button.target = self
         button.action = #selector(pressed)
         // In a plain view: a button handed over as it is gets the bar's capsule round it, shared with the next one.
@@ -110,6 +140,11 @@ final class DiscItem: NSToolbarItem {
     func findNext(backwards: Bool)
 }
 
+@MainActor protocol PreviewFindTarget: FindTarget {
+    var onMatchesChange: (() -> Void)? { get set }
+    var selectedText: String { get }
+}
+
 extension EditorView: FindTarget {
     var matchCount: Int { matches.count }
     func setSearch(_ query: SearchQuery?) { setSearch(query, scope: nil) }
@@ -130,17 +165,22 @@ extension EditorView: FindTarget {
             editor.onMatchesChange = { [weak self] in self?.updateCounter() }
         }
     }
-    private var page: PageCanvas?
+    private var page: (any PreviewFindTarget)?
     private var target: any FindTarget {
         if let page { return page }
         return editor
     }
 
-    func showPage(_ canvas: PageCanvas?) {
+    func showPage(_ canvas: (any PreviewFindTarget)?) {
         guard canvas !== page else { return }
         if isActive { target.setSearch(nil) }
         page?.onMatchesChange = nil
         page = canvas
+        options.caseOnly = canvas is HTMLPreview
+        let html = canvas as? HTMLPreview
+        htmlOptionsItem.isHidden = html == nil
+        htmlOptionsItem.isOn = html?.options.javaScript == true
+        htmlOptionsItem.toolTip = htmlOptionsItem.isOn ? String(localized: .htmlScriptsActive) : htmlOptionsItem.label
         canvas?.onMatchesChange = { [weak self] in self?.updateCounter() }
         if isActive {
             setActive(true, replace: false)
@@ -165,7 +205,9 @@ extension EditorView: FindTarget {
                 for item in [errorsItem, runItem, tableFormatItem, addRowItem, renderItem, outlineItem] { item.isHidden = true }
             }
             bindPicture(showingDiff ? reviewPicture : documentPicture)
-            if let item = toolbar.items.first(where: { $0.itemIdentifier == .model }) { item.isHidden = showingDiff }
+            for item in toolbar.items where item.itemIdentifier == .model || item.itemIdentifier == .fontPreview {
+                item.isHidden = showingDiff
+            }
         }
     }
 
@@ -184,6 +226,7 @@ extension EditorView: FindTarget {
     /// Shown for Markdown files only: opens the headings tree.
     let outlineItem = DiscItem(itemIdentifier: .outline)
     let renderItem = DiscItem(itemIdentifier: .render)
+    let htmlOptionsItem = DiscItem(itemIdentifier: .htmlOptions)
     /// Shown over a script: runs it in the terminal.
     let runItem = DiscItem(itemIdentifier: .run)
     /// Shown while a CSV file is a table: a new row under the cursor's.
@@ -387,6 +430,10 @@ extension EditorView: FindTarget {
         renderItem.label = String(localized: .commandToggleRenderMarkdown)
         renderItem.action = #selector(AppDelegate.toggleRenderMarkdown(_:))
         renderItem.isHidden = true
+        htmlOptionsItem.label = String(localized: .htmlOptions)
+        htmlOptionsItem.image = FindToolbar.symbol("slider.horizontal.3", htmlOptionsItem.label)
+        htmlOptionsItem.onMenu = { [weak self] in (self?.page as? HTMLPreview)?.optionsMenu() }
+        htmlOptionsItem.isHidden = true
         showRendering()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -396,7 +443,7 @@ extension EditorView: FindTarget {
     // MARK: NSToolbarDelegate
 
     /// The buttons are `DiscItem`s, an island each: no spaces between them, the bar's own would set them a button's width apart.
-    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .tableFormat, .picture, .render, .outline, .search] }
+    private var order: [NSToolbarItem.Identifier] { [.tabs, .errors, .run, .addRow, .tableFormat, .picture, .htmlOptions, .render, .outline, .search] }
 
     /// The picture's buttons, there while a picture is shown, and what they say of it: the two switches pressed while on,
     /// the first showing what a press of it gives — the real size, or the whole picture.
@@ -425,6 +472,30 @@ extension EditorView: FindTarget {
         let actual = picture.offersActualSize, label = actual ? String(localized: .pictureActualSize) : String(localized: .pictureFit)
         if pictureSwitches.image(forSegment: 0)?.accessibilityDescription != label {
             pictureSwitches.setImage(FindToolbar.symbol(actual ? "1.magnifyingglass" : "arrow.down.right.and.arrow.up.left", label, size: 11), forSegment: 0)
+        }
+    }
+
+    private weak var fontPreview: FontCanvas?
+    private lazy var fontControls: DiscItem = {
+        let item = DiscItem(itemIdentifier: .fontPreview)
+        item.label = String(localized: .fontOptions)
+        item.toolTip = item.label
+        item.image = FindToolbar.symbol("textformat", item.label)
+        item.onMenu = { [weak self] in self?.fontPreview?.optionsMenu() }
+        return item
+    }()
+
+    func showFont(_ canvas: FontCanvas?) {
+        guard canvas?.ready == true else {
+            fontPreview = nil
+            if let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == .fontPreview }) { toolbar.removeItem(at: i) }
+            return
+        }
+        fontPreview = canvas
+        if !toolbar.items.contains(where: { $0.itemIdentifier == .fontPreview }),
+           let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == .render }) {
+            toolbar.insertItem(withItemIdentifier: .fontPreview, at: i)
+            fontControls.isHidden = showingDiff
         }
     }
 
@@ -457,12 +528,12 @@ extension EditorView: FindTarget {
     func pressModel(_ key: String) {
         guard toolbar.items.contains(where: { $0.itemIdentifier == .model }) else { return }
         guard let menu = modelControls.onMenu?() else { return }
-        let choices = key == "dark" ? menu : menu.items.first?.submenu
-        if let choices, let i = choices.items.firstIndex(where: { $0.representedObject as? String == key }) {
-            choices.performActionForItem(at: i)
+        if let i = menu.items.firstIndex(where: { $0.representedObject as? String == key }) {
+            menu.performActionForItem(at: i)
         }
     }
 
+    var htmlMode: Bool? { didSet { if htmlMode != oldValue { showRendering() } } }
     var rendersModel = false { didSet { if rendersModel != oldValue { showRendering() } } }
 
     /// Markup's angle brackets, struck out while Markdown is shown without its markup, whole while it is shown as written.
@@ -470,6 +541,12 @@ extension EditorView: FindTarget {
     var rendersTable = false { didSet { if rendersTable != oldValue { showRendering() } } }
 
     func showRendering() {
+        if let htmlMode {
+            let help = htmlMode ? String(localized: .htmlSource) : String(localized: .htmlPreview)
+            renderItem.image = FindToolbar.symbol(htmlMode ? "chevron.left.forwardslash.chevron.right" : "globe", help)
+            renderItem.toolTip = help
+            return
+        }
         let on = Settings.renderMarkdown
         if rendersModel {
             renderItem.image = FindToolbar.symbol(on ? "chevron.left.forwardslash.chevron.right" : "cube", on ? String(localized: .modelSource) : String(localized: .modelPreview))
@@ -492,7 +569,7 @@ extension EditorView: FindTarget {
     }
 
     /// Our own drawing: the system has "</>" but not a struck-out one. A template, so the toolbar tints it.
-    private static func markupImage(struck: Bool) -> NSImage {
+    static func markupImage(struck: Bool, label: String = String(localized: .commandToggleRenderMarkdown)) -> NSImage {
         let image = NSImage(size: NSSize(width: 17, height: 13), flipped: false) { _ in
             let fit = NSAffineTransform()
             fit.scale(by: 17.0 / 21)   // drawn on 21 by 16, shown a size down like the other buttons' symbols
@@ -521,21 +598,23 @@ extension EditorView: FindTarget {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = String(localized: .commandToggleRenderMarkdown)
+        image.accessibilityDescription = label
         return image
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { order }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        FindToolbar.sidebarItems + [.model, .tabs, .flexibleSpace, .errors, .space, .run, .addRow, .tableFormat, .picture, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
+        FindToolbar.sidebarItems + [.fontPreview, .model, .tabs, .flexibleSpace, .errors, .space, .run, .addRow, .tableFormat, .picture, .htmlOptions, .render, .outline, .search]   // the sidebar's items are inserted when a folder is opened
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
         case .outline: return outlineItem
         case .render: return renderItem
+        case .htmlOptions: return htmlOptionsItem
         case .run: return runItem
         case .tableFormat: return tableFormatItem
         case .addRow: return addRowItem
+        case .fontPreview: return fontControls
         case .model: return modelControls
         case .picture: return pictureItem
         case .sidebar:
@@ -683,6 +762,7 @@ extension EditorView: FindTarget {
     }
 
     func toggle(_ option: SearchOption) {
+        if options.caseOnly && option != .matchCase { return }
         option.toggle(in: options)
         push()
     }
@@ -715,6 +795,8 @@ extension EditorView: FindTarget {
             counter.stringValue = String(localized: .searchSearching)
         } else if n == 0 {
             counter.stringValue = String(localized: .searchResultsEmpty)
+        } else if page is HTMLPreview {
+            counter.stringValue = ""
         } else {
             let total = n >= Searcher.limit ? "\(n)+" : "\(n)"
             counter.stringValue = target.currentMatch.map { String(localized: .searchIndex($0 + 1, total)) } ?? String(localized: .searchResults(total))

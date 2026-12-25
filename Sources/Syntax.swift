@@ -4,6 +4,7 @@ enum Language: Equatable {
     case plain, markdown
     case code(CodeLanguage)   // highlighted by tree-sitter
     case light(CodeLanguage)
+    case lexical(LexicalLanguage)
 
     /// By extension, else by the file's name (Dockerfile, Makefile, .zshrc), else by its "#!" line, else
     /// by what its first hundred characters look like (JSON or XML under an extension of somebody's own).
@@ -16,7 +17,11 @@ enum Language: Equatable {
             self = largeFile ? .plain : .markdown
             return
         }
-        let known = CodeLanguage(fileExtension: ext)
+        if let dialect = LexicalLanguage(name: ext.isEmpty ? url?.lastPathComponent ?? "" : ext) {
+            self = largeFile ? .plain : .lexical(dialect)
+            return
+        }
+        let known = CodeLanguage(fileExtension: ext, url: url)
         let code = known ?? (largeFile ? nil : CodeLanguage(fileName: url?.lastPathComponent ?? "")
             ?? CodeLanguage(shebang: lines.first ?? [])) ?? CodeLanguage(sniffing: lines)
         if ext == "jsonl" || ext == "ndjson" || (known == .json && size >= DocumentFile.jsonSize) {
@@ -36,6 +41,7 @@ enum Language: Equatable {
         switch self {
         case .plain: return "#"
         case .markdown: return nil
+        case .lexical(let dialect): return dialect.base.lineComment
         case .code(let c), .light(let c): return c.lineComment
         }
     }
@@ -56,12 +62,14 @@ enum Language: Equatable {
 
     var usesBraces: Bool {
         if self == .light(.json) { return true }
+        if case .lexical(let dialect) = self { return dialect == .usda || dialect.base.usesBraces }
         if case .code(let c) = self { return c.usesBraces }
         return false
     }
 
     var indent: Int {
         if case .code(let c) = self { return c.indent }
+        if case .lexical(let dialect) = self { return dialect.base.indent }
         return 2
     }
 }
@@ -74,6 +82,7 @@ enum Kind: UInt8 {
     case function, type, constant
     // Markdown again: the language named after a code fence.
     case codeInfo
+    case builtinType
 
     static let bold: UInt8 = 1, italic: UInt8 = 2, underline: UInt8 = 4, strikethrough: UInt8 = 8, tinted: UInt8 = 16
 
@@ -81,7 +90,7 @@ enum Kind: UInt8 {
     static let styles: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0, 0,
                                   bold, bold, italic, bold | italic, tinted, strikethrough, underline, 0, italic, 0,
                                   0, 0, 0,
-                                  italic]
+                                  italic, 0]
 }
 
 private typealias Line = UnsafeBufferPointer<UInt16>
@@ -101,11 +110,13 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
     private enum LightIndex: Sendable {
         case markup(MarkupLight)
         case data(StructuredLight)
+        case lexical(LineLexer)
 
         func updated(_ lines: TextLines, from: Int, through: Int) -> Self? {
             switch self {
             case .markup(let index): return index.updated(lines, from: from, through: through).map(Self.markup)
             case .data(let index): return index.updated(lines, from: from, through: through).map(Self.data)
+            case .lexical(let index): return index.updated(lines, from: from, through: through).map(Self.lexical)
             }
         }
     }
@@ -125,6 +136,7 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
 
     private func indexLight(_ lines: TextLines, from: Int = 0, through: Int = Int.max) {
         guard let light else { return }
+        if case .lexical(let index) = light, !index.language.needsIndex { return }
         let last = max(dirtyThrough, through)
         dirtyThrough = last
         indexing?.cancel()
@@ -153,17 +165,18 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
         switch light {
         case .markup(let index): end = index.folds[line]
         case .data(let index): end = index.fold(line)
-        case nil: return nil
+        case .lexical, nil: return nil
         }
         guard let end, end < validThrough else { return nil }
         return end
     }
     private var request = 0
-    /// Markdown: a fenced block with a language after its ``` has a syntax tree of its own. `first` is the
-    /// block's first line of code; the trees are remade from scratch when an edit reaches their block.
+    /// Markdown: a fenced block owns its tree or lexical highlighter. Rebuild it on the first edit
+    /// that reaches the block. `first` is the first line of code after the fence.
     private struct Block {
         let first: Int, lines: TextLines
         let language: CodeLanguage?, tree: SyntaxTree?
+        let lexical: Highlighter?
         var end: Int { first + lines.count }
     }
     private var blocks = [Block]()
@@ -191,6 +204,7 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
         case .plain: return "plain"
         case .markdown: return "markdown"
         case .light(let code): return code.rawValue + "-light"
+        case .lexical(let dialect): return dialect.rawValue + "-light"
         case .code(.json) where jsonUnits > Self.jsonLimit: return "json-lines"
         case .code(let code): return code.rawValue + (tree == nil ? "-pending" : "-tree")
         }
@@ -201,6 +215,11 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
     func setLanguage(_ language: Language, lines: TextLines, partial: Bool = false, prepared: SyntaxTree.Preparation? = nil) {
         self.language = language
         suspend()
+        if case .lexical(let dialect) = language {
+            light = .lexical(LineLexer(dialect))
+            indexLight(lines)
+            return
+        }
         if case .light(let code) = language {
             light = code == .json || code == .yaml ? .data(StructuredLight(yaml: code == .yaml))
                                                     : .markup(MarkupLight(html: code == .html))
@@ -248,7 +267,7 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
     }
 
     private func embedded(_ lines: TextLines) -> [Embed] {
-        guard language == .code(.html), let tree else { return [] }
+        guard language == .code(.html) || language == .code(.http), let tree else { return [] }
         let stamp = tree.stamp
         if stamp == embedsStamp { return embeds }
         embedsStamp = stamp
@@ -345,7 +364,7 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
             } else {
                 kinds.withUnsafeMutableBufferPointer { $0.baseAddress!.update(repeating: 0, count: n) }
             }
-            // A script or a style on this line is coloured by its own tree, from where it begins on the line.
+            // Embedded HTML scripts, styles and HTTP request bodies have their own trees.
             for e in embedded(lines) where line >= e.start.line && line <= e.end.line {
                 let at = line == e.start.line ? e.start.col : 0
                 guard let k = e.tree?.kinds(line - e.start.line, e.lines), at + k.count <= n else { continue }
@@ -356,6 +375,10 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
         var block = false, backed = false
         kinds.withUnsafeMutableBufferPointer { kp in
             kp.baseAddress!.update(repeating: 0, count: n)
+            if case .lexical(let index) = light {
+                index.color(line, shown ?? lines[line], validThrough: validThrough, into: kp.baseAddress!)
+                return
+            }
             if case .markup(let markup) = light {
                 markup.color(line, shown ?? lines[line], lines, validThrough: validThrough, into: kp.baseAddress!)
                 return
@@ -382,8 +405,13 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
             if states.count == line + 1 { states.append(s) }
             block = states[line] == 1 || s == 1
             backed = states[line] == 1 && s == 1   // the code itself: the fences around it get no background, as in IDEA
-            if block, let b = self.block(line, lines), let k = b.tree?.kinds(line - b.first, b.lines), k.count == n {
-                for j in 0..<n { kp[j] = k[j] }
+            if block, let b = self.block(line, lines) {
+                if let k = b.tree?.kinds(line - b.first, b.lines), k.count == n {
+                    for j in 0..<n { kp[j] = k[j] }
+                } else if let lexer = b.lexical, case .lexical(let index) = lexer.light {
+                    kp.baseAddress!.update(repeating: 0, count: n)
+                    index.color(line - b.first, lines[line], validThrough: lexer.validThrough, into: kp.baseAddress!)
+                }
             }
             guard !block, lines[line].contains(124) else { return }
             // Pipes recede in any row that has them, with or without one at the start of the line.
@@ -434,10 +462,15 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
         var info = lines[fence].drop { $0 == 32 }
         let mark = info.first
         info = info.drop { $0 == mark || $0 == 32 || $0 == 123 || $0 == 46 }   // ```swift, ``` swift, ```{.swift}
-        let name = String(decoding: info.prefix { isLetter($0) || isDigit($0) }, as: UTF16.self).lowercased()
-        let language = CodeLanguage(name: name)
-        var tree: SyntaxTree?
-        if let language, code.count < Self.embeddedLineLimit {
+        let name = String(decoding: info.prefix { isLetter($0) || isDigit($0) || $0 == 45 }, as: UTF16.self).lowercased()
+        let dialect = LexicalLanguage(name: name)
+        let language = dialect?.base ?? CodeLanguage(name: name)
+        var tree: SyntaxTree?, lexical: Highlighter?
+        if let dialect, code.count < Self.embeddedLineLimit {
+            lexical = Highlighter()
+            lexical?.onChange = { [weak self] in self?.onChange?() }
+            lexical?.setLanguage(.lexical(dialect), lines: code)
+        } else if let language, code.count < Self.embeddedLineLimit {
             if QuerySet.isReady(language) {
                 tree = SyntaxTree(language: language, lines: code)
                 tree?.onParsed = { [weak self] in self?.onChange?() }
@@ -452,7 +485,7 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
                 }
             }
         }
-        let b = Block(first: fence + 1, lines: code, language: language, tree: tree)
+        let b = Block(first: fence + 1, lines: code, language: language, tree: tree, lexical: lexical)
         blocks.append(b)
         return b
     }
@@ -462,7 +495,12 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
     /// written in their languages (MySQL's procedures, Gradle's scripts) and call valid code an error, so
     /// they are not asked.
     func errors(_ lines: TextLines) -> [SyntaxError] {
-        guard let tree, language != .code(.sql), language != .code(.groovy), lines.count < Self.errorScanLineLimit else { return [] }
+        guard let tree, lines.count < Self.errorScanLineLimit else { return [] }
+        // Tolerate valid dialects and templates that these grammars reject.
+        switch language {
+        case .code(.sql), .code(.groovy), .code(.http), .code(.nginx), .code(.strings), .code(.wgsl): return []
+        default: break
+        }
         return tree.errors(lines)
     }
 
@@ -484,6 +522,7 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
     func codeLanguage(at line: Int, _ lines: TextLines) -> CodeLanguage? {
         if case .code(let c) = language { return c }
         if case .light(let c) = language { return c }
+        if case .lexical(let dialect) = language { return dialect.base }
         guard language == .markdown, line < lines.count, isCodeBlock(line, lines) else { return nil }
         return block(line, lines)?.language
     }
@@ -541,6 +580,7 @@ private typealias Kinds = UnsafeMutablePointer<UInt8>?
             var kinds = [UInt8]()
             tokenize(p.line, lines, &kinds, shown: lines.display(p.line, columns: p.col + 10))
             let kind = kinds[p.col]
+            if kind == Kind.key.rawValue, case .lexical = light { return false }  // a member access
             return kind == Kind.string.rawValue || kind == Kind.comment.rawValue || kind == Kind.key.rawValue
         }
         if language == .code(.json), tree == nil, lines.indices.contains(p.line), lines[p.line].indices.contains(p.col) {
@@ -570,6 +610,10 @@ private func isFence(_ l: [UInt16]) -> Bool {
 
 private func isLetter(_ c: UInt16) -> Bool { (c | 0x20) >= 97 && (c | 0x20) <= 122 }
 private func isDigit(_ c: UInt16) -> Bool { c >= 48 && c <= 57 }
+
+func colorJSONFragment(_ units: [UInt16], into colors: UnsafeMutablePointer<UInt8>) {
+    _ = units.withUnsafeBufferPointer { jsonLine($0, colors) }
+}
 
 /// JSON strings cannot cross a line break. Colour just the requested line, even in a JSONL
 /// file with millions of records. A bracket inside a string or comment is inert.
@@ -606,7 +650,7 @@ private func jsonLine(_ l: Line, _ k: Kinds, inertAt col: Int = -1, inComment: B
             }
             if col >= start && col < i { return true }
             var next = i
-            while next < l.count, l[next] == 32 || l[next] == 9 { next += 1 }
+            while next < l.count, l[next] == 32 || l[next] == 9 || l[next] == 10 || l[next] == 13 { next += 1 }
             let key = next < l.count && l[next] == 58
             mark(k, segment, i, .string)
             if key, let k {
@@ -619,7 +663,7 @@ private func jsonLine(_ l: Line, _ k: Kinds, inertAt col: Int = -1, inComment: B
             while i < l.count, isLetter(l[i]) { i += 1 }
             mark(k, start, i, .keyword)
         case 47 where i < l.count && (l[i] == 47 || l[i] == 42):
-            if l[i] == 47 { i = l.count }
+            if l[i] == 47 { while i < l.count, l[i] != 10, l[i] != 13 { i += 1 } }
             else {
                 i += 1
                 while i + 1 < l.count && !(l[i] == 42 && l[i + 1] == 47) { i += 1 }

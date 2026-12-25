@@ -19,6 +19,10 @@ final class GrammarEditTests: XCTestCase {
         .csharp: #"class A { string name = "old"; }"#, .php: "<?php $name = 'old';",
         .scala: #"object A { val name = "old" }"#, .r: "name <- 'old'", .hcl: #"name = "old""#,
         .groovy: "def name = 'old'", .sql: "SELECT 'old';",
+        .objc: #"NSString *name = @"old";"#, .strings: #""name" = "old";"#,
+        .http: "GET https://example.invalid/old", .nginx: "server_name old;",
+        .graphql: #"query { user(name: "old") { id } }"#, .proto: #"syntax = "proto3"; import "old";"#,
+        .wgsl: "fn main() { let old = 1u; }",
     ]
 
     private func colors(_ tree: SyntaxTree, _ lines: TextLines) throws -> [[UInt8]] {
@@ -29,6 +33,46 @@ final class GrammarEditTests: XCTestCase {
             tree.onParsed = nil
         }
         return try lines.indices.map { try XCTUnwrap(tree.kinds($0, lines)) }
+    }
+
+    func testAdditionalGrammarsColorRepresentativeTokens() throws {
+        func check(_ code: CodeLanguage, _ source: String, _ tokens: [(String, Kind)]) throws {
+            let lines = TextBuffer(string: source).lines
+            let tree = try XCTUnwrap(SyntaxTree(language: code, lines: lines))
+            let result = try colors(tree, lines).flatMap { $0 }
+            let joined = source.replacingOccurrences(of: "\n", with: "") as NSString
+            for (word, expected) in tokens {
+                let span = try XCTUnwrap(Range(joined.range(of: word)))
+                let actual = result[span].compactMap { Kind(rawValue: $0) }
+                XCTAssertTrue(actual.allSatisfy { $0 == expected }, "\(code) \(word) \(actual)")
+            }
+        }
+        try check(.objc, "@interface Example : NSObject\n@end\n", [("@interface", .keyword), ("@end", .keyword)])
+        try check(.graphql, "query Lookup { user(id: 12) { name } }", [("query", .keyword), ("name", .key), ("12", .number)])
+        try check(.proto, "syntax = \"proto3\"; message Note { string name = 1; }", [("message", .keyword), ("1", .number)])
+        try check(.strings, "// note\n\"name\" = \"Hello\";", [("// note", .comment), ("name", .key), ("Hello", .string)])
+        try check(.nginx, "server {\n listen 80;\n proxy_set_header Host $host;\n proxy_pass http://app;\n}\n",
+                  [("server", .keyword), ("listen", .keyword), ("80", .number), ("$host", .key), ("http://app", .string)])
+        try check(.wgsl, "@compute @workgroup_size(1) fn main() {}", [("compute", .meta), ("1", .number), ("fn", .keyword)])
+    }
+
+    func testHTTPUsesJSONForBothCompactAndIndentedBodies() throws {
+        for body in ["{\"n\":42}", "{\n  \"n\": 42\n}"] {
+            let lines = TextBuffer(string: "POST https://example.invalid\nContent-Type: application/json\n\n" + body + "\n###\nGET https://example.invalid\n").lines
+            let highlighter = Highlighter()
+            _ = try XCTUnwrap(QuerySet.get(.http))
+            _ = try XCTUnwrap(QuerySet.get(.json))
+            highlighter.setLanguage(.code(.http), lines: lines)
+            var kinds = [UInt8]()
+            highlighter.tokenize(0, lines, &kinds)
+            XCTAssertEqual(kinds[0], Kind.function.rawValue)
+            let row = body.contains("\n") ? 4 : 3
+            highlighter.tokenize(row, lines, &kinds)
+            let number = try XCTUnwrap(lines[row].firstIndex(of: 52))
+            XCTAssertEqual(kinds[number], Kind.number.rawValue, body)
+            highlighter.tokenize(lines.count - 2, lines, &kinds)
+            XCTAssertEqual(kinds[0], Kind.function.rawValue)
+        }
     }
 
     func testRapidEditsDuringInitialJSONParsePublishLatestHighlighting() throws {

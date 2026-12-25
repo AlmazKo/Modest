@@ -228,11 +228,11 @@ final class TextSearch: Sendable {
                 batch.removeAll()
                 DispatchQueue.main.async { if !self.cancelled { deliver(rows) } }
             }
+            let directory = DocumentFile.Directory(root)
             for (i, path) in files.enumerated() {
                 if cancelled { return }
                 if sent + batch.count >= TextSearch.limit { break }
-                let url = root.appendingPathComponent(path)
-                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty, data.count <= TextSearch.biggest else { continue }
+                guard let data = try? directory?.read(path, limit: TextSearch.biggest), !data.isEmpty else { continue }
                 let wide = FileEncoding.bom(of: data).map { $0.encoding != .utf8 } ?? false || FileEncoding.wideWithoutBOM(data) != nil
                 if let ascii, !wide, !TextSearch.holds(data, ascii, matchCase: query.matchCase) { continue }
                 guard let text = TextBuffer.decode(data) else { continue }   // not text

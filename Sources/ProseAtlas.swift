@@ -28,7 +28,7 @@ import Metal
     private var fonts = [CTFont](), fontIndex = [String: Int32]()
     private var coverage = Shelf(), colour = Shelf()
 
-    private init() {
+    init() {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: Self.size, height: Self.size, mipmapped: false)
         d.storageMode = .shared
         texture = GPU.device.makeTexture(descriptor: d)!

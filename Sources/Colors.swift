@@ -31,7 +31,7 @@ enum ColorLiteral {
     private static let components = regex("\\bred:\\s*\(number)\\s*,\\s*green:\\s*\(number)\\s*,\\s*blue:\\s*\(number)(?:\\s*,\\s*(alpha|opacity):\\s*([\\d.]+))?")
 
     /// Languages where a "#" begins a comment: there a colour is taken only from inside quotes.
-    private static let hashComments: Set<CodeLanguage> = [.python, .ruby, .r, .hcl, .bash, .yaml, .toml, .ini, .properties, .make, .dockerfile]
+    private static let hashComments: Set<CodeLanguage> = [.python, .ruby, .r, .hcl, .bash, .yaml, .toml, .ini, .properties, .make, .dockerfile, .nginx, .graphql, .http]
     /// Where eight hex digits are read alpha first, as Android writes them.
     private static let alphaFirst: Set<CodeLanguage> = [.xml, .kotlin, .java]
 

@@ -22,6 +22,13 @@ brew install --cask AlmazKo/tap/modest
 
 Work in a single file or a whole repository. Any folder can be your **scope** for browsing, search, and Git changes. Save the folders you come back to and switch between them without setting up a project.
 
+## Inspect files
+
+- Preview local HTML as you edit. JavaScript is off by default, and the preview blocks network access.
+- Browse SQLite databases in read-only mode. Filter rows, inspect table definitions and copy the SQL behind a result.
+- Sort CSV, TSV and SQLite tables by multiple columns. Shift-click a column heading to add it to the sort.
+- Try a font with your own text or browse its glyphs without installing it.
+
 ## Review changes
 
 Search Git history by message or hash. Select one commit or several to see what changed in each file. Read text diffs side by side, or drag the divider across two versions of an image.
@@ -30,7 +37,7 @@ Search Git history by message or hash. Select one commit or several to see what 
 
 ## Gallery
 
-Preview 3D models in Materials, Solid or Wireframe mode. Search rendered Markdown with ⌘F. Switch between a CSV or TSV table and its source without losing your place.
+Preview 3D models in Materials, Solid or Wireframe mode. GLB and glTF previews support Draco compression and WebP textures. Search rendered Markdown with ⌘F. Switch between a CSV or TSV table and its source without losing your place.
 
 <table>
   <tr>
@@ -113,8 +120,8 @@ xcodebuild -project Modest.xcodeproj -scheme Modest -configuration Release -deri
 open build/Build/Products/Release/Modest.app
 ```
 
-Project generation downloads pinned tree-sitter dependencies on first use. The default development build targets Apple Silicon and uses ad hoc signing.
+Project generation downloads pinned versions of tree-sitter, its grammars, cgltf and Draco on first use. The default development build targets Apple Silicon and uses ad hoc signing.
 
 ## License
 
-Modest is licensed under the [MIT License](LICENSE). The [third-party notices](Resources/ThirdPartyNotices.txt) list the licenses for the bundled parser runtime and grammars.
+Modest is licensed under the [MIT License](LICENSE). The [third-party notices](Resources/ThirdPartyNotices.txt) list the licenses for cgltf, Draco, the highlight.js SQL vocabulary, the bundled parser runtime and grammars.

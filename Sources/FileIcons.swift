@@ -90,6 +90,10 @@ enum FileIcon {
         "html": (.shape { line([(6.4, 12.4), (2.4, 8), (6.4, 3.6)]); line([(9.6, 12.4), (13.6, 8), (9.6, 3.6)]) }, green),
         "css": (.shape(hash), blue), "scss": (.shape(hash), pink),
         "yaml": (.boxed("Y"), red), "toml": (.boxed("T"), blue), "kotlin": (.shape { line([(3, 13), (13, 13), (8, 8), (13, 3), (3, 3)], closed: true) }, purple),   // its logo's outline
+        "metal": (.boxed("M"), gray), "glsl": (.letters("GL"), teal),
+        "objc": (.letters("OC"), blue), "proto": (.letters("PB"), purple), "http": (.letters("HT"), green),
+        "graphql": (.boxed("G"), pink), "strings": (.letters("Aa"), orange), "nginx": (.boxed("N"), green),
+        "wgsl": (.letters("WG"), teal), "hlsl": (.letters("HL"), teal), "mtl": (.letters("MT"), gray),
         "csharp": (.letters("C#"), purple), "php": (.letters("PH"), purple),
         "scala": (.boxed("S"), red), "r": (.boxed("R"), blue), "hcl": (.letters("TF"), purple),
         "groovy": (.boxed("G"), green),
@@ -161,6 +165,7 @@ enum FileIcon {
         }, blue),
         "text": (.shape { line([(2.6, 11.6), (13.4, 11.6)]); line([(2.6, 8), (9.6, 8)]); line([(2.6, 4.4), (12, 4.4)]) }, gray),
         "table": (.shape { box(wideFrame); line([(0.9, 9.8), (15.1, 9.8)]); line([(8, 9.8), (8, 2.3)]) }, gray),
+        "font": (.letters("Aa"), purple),
         "model": (.shape {
             line([(8, 14.4), (13.7, 11.2), (13.7, 4.8), (8, 1.6), (2.3, 4.8), (2.3, 11.2)], closed: true)
             line([(2.3, 11.2), (8, 8), (13.7, 11.2)]); line([(8, 8), (8, 1.6)])
@@ -245,7 +250,7 @@ enum FileIcon {
         var map = [String: String]()
         for (kind, extensions) in [
             "react": ["jsx", "tsx"], "header": ["h", "hpp", "hh", "hxx"], "markdown": ["md", "markdown", "mdx"], "text": ["txt", "log", "text", "rtf"],
-            "model": ModelFile.extensions, "table": ["csv", "tsv"], "image": ["png", "jpg", "jpeg", "gif", "svg", "webp", "icns", "ico", "bmp", "tiff", "heic", "pdf"],
+            "sql": SQLiteFile.extensions, "font": FontFile.extensions, "model": ModelFile.extensions, "table": ["csv", "tsv"], "image": ["png", "jpg", "jpeg", "gif", "svg", "webp", "icns", "ico", "bmp", "tiff", "heic", "pdf"],
             "archive": ["zip", "jar", "tar", "gz", "tgz", "bz2", "xz", "7z", "war", "dmg"], "lock": ["lock"],
         ] { for e in extensions { map[e] = kind } }
         return map
@@ -256,7 +261,8 @@ enum FileIcon {
         let ext = url.pathExtension.lowercased(), name = url.lastPathComponent
         if name == ".gitignore" || name == ".gitattributes" || name == ".dockerignore" || name == ".npmignore" { return "ignore" }
         if let kind = byExtension[ext] { return kind }
-        return (CodeLanguage(fileExtension: ext) ?? CodeLanguage(fileName: name))?.rawValue
+        if let dialect = LexicalLanguage(name: ext) { return dialect == .gitignore ? "ignore" : dialect.rawValue }
+        return (CodeLanguage(fileExtension: ext, url: url) ?? CodeLanguage(fileName: name))?.rawValue
     }
 
     /// A closed outline through the corners, each rounded by the radius beside it.

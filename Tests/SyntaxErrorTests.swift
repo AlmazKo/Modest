@@ -4,11 +4,17 @@ import XCTest
 /// The syntax errors a file is shown: where, what they say, and the languages that are never asked.
 @MainActor
 final class SyntaxErrorTests: XCTestCase {
-    private func errors(_ text: String, _ language: CodeLanguage) -> [SyntaxError] {
+    private func errors(_ text: String, _ language: CodeLanguage, expectErrors: Bool = false) -> [SyntaxError] {
         XCTAssertNotNil(QuerySet.get(language))
         let lines = TextBuffer(string: text).lines
         let highlighter = Highlighter()
         highlighter.setLanguage(.code(language), lines: lines)
+        if expectErrors && highlighter.errors(lines).isEmpty {
+            // A file with many errors can exhaust the synchronous parse budget.
+            let parsed = expectation(description: "Initial parse")
+            highlighter.onChange = { parsed.fulfill() }
+            wait(for: [parsed], timeout: 3)
+        }
         return highlighter.errors(lines)
     }
 
@@ -49,9 +55,8 @@ final class SyntaxErrorTests: XCTestCase {
     }
 
     func testNoMoreErrorsAreShownThanTheLimit() {
-        // (a file small enough to be parsed at once: a larger one is read in the background)
         let broken = "{\n" + (0..<400).map { "  \"k\($0)\": ,\n" }.joined() + "  \"end\": 1\n}\n"
-        XCTAssertEqual(errors(broken, .json).count, SyntaxError.displayLimit)
+        XCTAssertEqual(errors(broken, .json, expectErrors: true).count, SyntaxError.displayLimit)
         XCTAssertEqual(SyntaxError.displayLimit, 300)
     }
 

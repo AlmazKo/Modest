@@ -18,8 +18,8 @@ How it works: `Doc`, `Stamp` — `Document.swift`; `editor`, `url`, `onDisk`, `d
 
 ### Version fingerprint (`Stamp`)
 
-- `Stamp(url)` — `stat` by path (symlink is dereferenced): device, inode, size, mtime with nanoseconds, number of hard links. Only for regular file; otherwise `nil`.
-- Two versions are equal only if everything matches. File replacement with same size and time is detected by inode. In-place edit restoring size and exact mtime is not seen by fingerprint.
+- `Stamp(url)` follows the link and uses the same fields as `fstat` on an open regular file. It records the device, inode, size, hard link count and nanosecond modification and status change times.
+- A replacement changes the inode. An in-place write that restores the length and modification time normally changes the status change time. Metadata changes can therefore trigger a reread.
 - Writing `onDisk` recalculates: `missing = false`; `editor.tracksDisk` (file less than 8 MB — can merge changes); `editor.fileReadOnly` (no write permission, `access(W_OK)`); file reference for tracking moves — only for file with one hard link, opened not via symlink.
 
 ## Opening a file
@@ -83,12 +83,12 @@ Why: the window and the first frame are the main launch budget; file reading run
 
 ## Reading and Loading
 
-- `DocumentFile.read`: a file smaller than 8 MB (`indexedSize`) is mapped into memory (`mappedIfSafe`); from 8 MB, it is read sequentially into anonymous pages in chunks up to 1 GB. Why: `malloc` can keep a freed gigabyte resident, and the copy does not depend on changes to the file on disk.
+- `DocumentFile.snapshot` opens a regular file once and copies up to 1 MiB per read into owned storage. Files from 8 MiB use anonymous pages. The reader checks the descriptor before and after the copy and checks the path before returning the bytes and their version together. Truncation or replacement cannot invalidate the buffer. A detected change fails the read.
 - **Up to 1 MB inclusive** (`stagedSize = 1 << 20`) the file is decoded and displayed synchronously, entirely.
 - **More than 1 MB** — in two steps: immediately the first megabyte, truncated at the last newline (`start(of:)`), then the entire file is decoded in the background (`loadRest`) and replaces the text (`finishLoading`); the caret and scroll position remain where they were moved. If nothing was touched, the previous position is restored.
 - UTF-16 and UTF-32 are loaded entirely at any size: a megabyte truncated at a newline byte would split a character.
 - The entire file encoding is re-detected; the initial encoding is used as a hint (`prefer`).
-- If another file is opened in the tab or the tab is closed during background reading, the result is discarded (`loadRequest`, `d.url == file`).
+- A closed or reused tab discards background results by request number. Renaming a file in the tree carries its pending load to the new path. Saving stays disabled until loading finishes.
 
 While `loading != nil`:
 
@@ -96,7 +96,7 @@ While `loading != nil`:
 - Save and Save As are unavailable (menu items are disabled, `save()` beeps), autosave skips the file;
 - Reopen with Encoding and Convert to Encoding are disabled;
 - disk sync (`checkDisk`) is paused, comparison with HEAD waits for the full file;
-- the table and Markdown page views are unavailable;
+- the table, Markdown and HTML page views are unavailable;
 - "loading…" is shown to the right of the tabs.
 
 ### Very Large Files
@@ -181,18 +181,18 @@ Order in `save(as:)`:
 - **Symlink**: the file it points to is replaced (`resolvingSymlinksInPath`), the link itself remains. Why: replacing the link would detach the tab from the file it was reading.
 - **Hard links**: replacement detaches this name from others — hence the prompt before explicit save and the refusal of autosave.
 - **New file does not yet exist** (Save As, Recreate): `renamex_np(RENAME_EXCL)` — a file that appears at this moment, and a broken symlink are not overwritten; saving ends with an error.
-- Permission check is mandatory (`Stamp.writable`): otherwise, atomic replacement would bypass the write prohibition for the file itself.
+- Replacement checks write permission and compares both the locked descriptor and the current destination with the expected version. After publication the path must identify the staged inode and its byte count before the document can be marked saved. An unrelated writer that ignores locks can still race the final replacement.
 - Streaming write (`TextLines.encodedParts` / `stage`): BOM, then text in chunks of 32,768 UTF-16 units (surrogate pairs are not split); small chunks are accumulated up to 64 KB, large chunks go directly to the kernel. Indexed UTF-8 returns unmodified ranges of source bytes without re-encoding. A character not present in the encoding is an error before replacement: the source file is untouched.
 
 How it works: `StreamingSave.swift` (`stage`, `publish`, `save`), `Stamp.replace` / `destination`, `AppDelegate.save`. Tests: `StreamingSaveTests`, `AutosaveTests`.
 
 ### Reload from Disk
 
-File → Reload from Disk (⌥⌘Y) reads the file again. Unsaved changes prompt “Reload <file> from disk?” (Reload / Cancel). Text is loaded as on open: undo history is reset. If the file cannot be read, a signal is emitted.
+File → Reload from Disk (⌥⌘Y) asks for confirmation when there are unsaved changes. A successful reload replaces the text and resets undo. If Reload or Reopen with Encoding cannot read or decode the file, the editor shows an error and preserves the buffer, undo history and unsaved state.
 
 ## Autosave
 
-Setting in Settings → **Autosave**, enabled by default. Writes to the file itself via the same atomic path; no drafts or backup copies.
+Setting in Settings → Editor → **Autosave**, enabled by default. Writes to the file itself via the same atomic path; no drafts or backup copies.
 
 When it triggers:
 
@@ -211,6 +211,8 @@ What auto-save does not do (the file remains dirty, with an orange dot):
 - file with multiple hard links;
 - file on disk is not the one read (modified, replaced, deleted): external edits are not overwritten, deleted file is not resurrected;
 - text does not fit the file encoding — silently, without a question; an explicit Save will ask.
+
+The editor records a SHA-256 digest of the bytes it loaded or wrote. Before replacing the same document, it compares the contents on disk with that digest. The background autosave worker verifies the source in chunks before staging. A mismatch prevents silent replacement. Explicit Save asks before overwriting.
 
 Background write in two steps: the worker thread writes only its temporary file (`SaveRequest.prepare`), the main thread publishes it (`Doc.commit`), and only if the path, encoding, fingerprint, buffer, edit count, and line ending style have not changed since the snapshot. If a character was typed or an edit was undone while the file was being prepared, the draft is discarded.
 
@@ -233,7 +235,7 @@ Question on close (`confirmDiscard`):
 - otherwise “Do you want to save the changes made to <file>?”: **Save** (for unnamed — location picker), **Cancel**, **Don't Save**;
 - Cancel or failed save stops closing, including batch close and application exit.
 
-Closing the last tab leaves the window; ⌘W on an empty window closes it, and the application quits (`applicationShouldTerminateAfterLastWindowClosed`). Tabs whose files were sent to the Trash from the file tree close in `deleted` without this prompt.
+Closing the last tab leaves the window open. ⌘W on an empty window closes it and quits the application.
 
 ## External Changes
 
@@ -274,7 +276,7 @@ How it works: `DiskCheck`, `LineDiff.merge` — `ExternalChanges.swift`; `checkD
 ### Renaming and deleting from Modest
 
 - Rename in the file tree or in the tab menu (`renamed`): all tabs with this file or with files inside the renamed folder switch to the new path with text and unsaved state; language is determined again. Occupied name or system refusal is a signal.
-- To Trash from the file tree (`deleted`): tabs with this file and with everything inside the folder are closed; the last tab is replaced by an empty space.
+- Move to Trash closes clean documents under the deleted path. Edited documents stay open with their missing-file status. Removing a binary preview reveals any unrelated document underneath.
 
 ## In-place editor notifications
 

@@ -9,10 +9,80 @@ final class AutosaveTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         let doc = Doc()
         doc.url = url
-        doc.onDisk = try XCTUnwrap(Stamp(url))
+        doc.onDisk = try DocumentFile.snapshot(url).stamp
         doc.editor.load(TextBuffer(string: "old"), language: .plain)
         doc.editor.insertText("new ", replacementRange: NSRange())
         return doc
+    }
+
+    func testInitialSnapshotCannotAdoptAReplacementBeforeDisplay() throws {
+        let doc = try editedDocument()
+        let url = try XCTUnwrap(doc.url)
+        let loaded = try DocumentFile.snapshot(url)
+        try Data("other".utf8).write(to: url, options: .atomic)
+        doc.onDisk = loaded.stamp
+        XCTAssertEqual(loaded.data, Data("old".utf8))
+        XCTAssertFalse(doc.saveIfUnchanged())
+        XCTAssertEqual(try Data(contentsOf: url), Data("other".utf8))
+    }
+
+    func testInPlaceChangeWithRestoredModificationTimeStopsPreparedSave() async throws {
+        let doc = try editedDocument()
+        let url = try XCTUnwrap(doc.url)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        doc.onDisk = Stamp(url)
+        let prepared = try await prepare(doc)
+        defer { prepared.remove() }
+        let file = try FileHandle(forWritingTo: url)
+        try file.write(contentsOf: Data("new".utf8))
+        try file.close()
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        XCTAssertTrue(prepared.request.stamp.sameFile(as: try XCTUnwrap(Stamp(url))))
+        XCTAssertFalse(doc.commit(prepared))
+        XCTAssertFalse(doc.saveIfUnchanged())
+        XCTAssertEqual(try Data(contentsOf: url), Data("new".utf8))
+    }
+
+    func testTrashKeepsDirtyDocumentsAndClearsUnrelatedPreview() throws {
+        let doc = try editedDocument()
+        let url = try XCTUnwrap(doc.url)
+        let preview = url.appendingPathExtension("png")
+        doc.refused = preview
+        doc.refusedPicture = true
+        XCTAssertFalse(doc.shouldCloseAfterTrash(preview))
+        XCTAssertEqual(doc.shown, url)
+        XCTAssertFalse(doc.shouldCloseAfterTrash(url.deletingLastPathComponent()))
+        XCTAssertTrue(doc.missing)
+        XCTAssertTrue(doc.editor.isDirty)
+        XCTAssertEqual(doc.editor.buffer.data(), Data("new old".utf8))
+        doc.editor.undo(nil)
+        XCTAssertTrue(doc.shouldCloseAfterTrash(url))
+    }
+
+    func testAutosaveChecksBytesWhenMetadataAloneMatches() async throws {
+        let doc = try editedDocument()
+        let url = try XCTUnwrap(doc.url)
+        let digest = try XCTUnwrap(doc.onDisk?.digest)
+        try Data("new".utf8).write(to: url)
+        // Simulate a filesystem returning indistinguishable timestamps.
+        doc.onDisk = Stamp(url)?.recording(digest)
+        let request = try XCTUnwrap(doc.saveRequest())
+        let prepared = await request.prepare()
+        defer { prepared?.remove() }
+        XCTAssertNil(prepared)
+        XCTAssertFalse(doc.saveIfUnchanged())
+        XCTAssertEqual(try Data(contentsOf: url), Data("new".utf8))
+    }
+
+    func testChangedStagingFileIsNeverPublished() async throws {
+        let doc = try editedDocument()
+        let prepared = try await prepare(doc)
+        defer { prepared.remove() }
+        try Data("changed".utf8).write(to: prepared.temporary.url, options: .atomic)
+        XCTAssertFalse(doc.commit(prepared))
+        XCTAssertTrue(doc.editor.isDirty)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(doc.url)), Data("old".utf8))
     }
 
     func testExternalEditSurvivesAutosave() throws {
@@ -114,6 +184,7 @@ final class AutosaveTests: XCTestCase {
         let doc = try editedDocument()
         let url = try XCTUnwrap(doc.url)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        doc.onDisk = Stamp(url)
         doc.encoding = FileEncoding(encoding: .utf16LittleEndian, bom: true)
         doc.editor.buffer.crlf = true
         doc.editor.insertText("line\n", replacementRange: NSRange())

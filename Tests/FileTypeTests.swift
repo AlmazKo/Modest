@@ -17,6 +17,9 @@ final class FileTypeTests: XCTestCase {
             "Program.cs": .csharp, "view.phtml": .php, "index.php": .php, "App.scala": .scala,
             "build.sbt": .scala, "plot.R": .r, ".Rprofile": .r, "main.tf": .hcl, "dev.tfvars": .hcl, "app.hcl": .hcl,
             "Gemfile": .ruby, "settings.gradle": .groovy, "query.sql": .sql,
+            "App.m": .objc, "test.http": .http, "api.rest": .http, "service.proto": .proto,
+            "query.gql": .graphql, "schema.graphqls": .graphql, "Localizable.strings": .strings,
+            "nginx.conf": .nginx, "app.nginx.conf": .nginx, "example.nginx": .nginx, "shader.wgsl": .wgsl,
         ]
         XCTAssertEqual(Set(cases.values), Set(CodeLanguage.allCases))
         for (name, code) in cases {
@@ -34,6 +37,18 @@ final class FileTypeTests: XCTestCase {
         XCTAssertEqual(CodeLanguage(name: "terraform"), .hcl)
         XCTAssertEqual(language("main.tf.json"), .code(.json))
         XCTAssertEqual(language("app.csproj"), .code(.xml))
+    }
+
+    func testNginxUsesPathContextForAmbiguousFiles() {
+        for name in ["nginx/conf.d/web.conf", "nginx/sites-enabled/store", "nginx.conf.template"] {
+            let url = URL(fileURLWithPath: "/sample/" + name)
+            XCTAssertEqual(Language(url: url), .code(.nginx))
+            XCTAssertEqual(FileIcon.kind(of: url), "nginx")
+        }
+        XCTAssertEqual(language("legacy.conf"), .plain)
+        XCTAssertEqual(language("nginx/logs/run.log"), .plain)
+        XCTAssertEqual(CodeLanguage(name: "objective-c"), .objc)
+        XCTAssertEqual(CodeLanguage(name: "wesl"), .wgsl)
     }
 
     func testNamesSniffingAndSizeThresholds() {

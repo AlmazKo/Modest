@@ -7,9 +7,21 @@ enum Git {
     static let queue = DispatchQueue(label: "modest.git", qos: .utility)
 
     /// The real binary: /usr/bin/git is a shim that offers to install the developer tools when they are missing.
-    private static let tool: String? = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git",
-                                        "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
+    private static let tool: String? = ["/Library/Developer/CommandLineTools/usr/bin/git",
+                                        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+                                        "/opt/homebrew/bin/git", "/usr/local/bin/git"]
         .first { FileManager.default.isExecutableFile(atPath: $0) }
+        .map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+
+    // Repository config can invoke external tools even for status. Keep all Git
+    // queries in one read-only sandbox and fail closed if it cannot be started.
+    static let profile = """
+    (version 1)
+    (allow default)
+    (deny process-fork process-exec network* file-write*)
+    (allow process-exec (literal (param "GIT")))
+    (allow file-write-data (literal "/dev/null"))
+    """
 
     /// What changed in a work tree, by absolute path.
     struct Status {
@@ -108,8 +120,12 @@ enum Git {
         guard let tool else { return nil }
         Trace.mark("git " + args.prefix(2).joined(separator: " "))
         let process = Process(), out = Pipe()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = ["-C", root.path, "--no-optional-locks"] + args   // no locks: only looking
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = ["-D", "GIT=" + tool, "-p", profile, tool, "-C", root.path,
+                             "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false",
+                             "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never"] + args
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_TERMINAL_PROMPT": "0",
+                               "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"]
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
@@ -120,18 +136,22 @@ enum Git {
         defer { request?.finish() }
         let stream = out.fileHandleForReading
         var data = Data()
-        if let limit {
-            do {
-                while let chunk = try stream.read(upToCount: 65536), !chunk.isEmpty {
-                    data.append(chunk)
-                    if data.count > limit { stream.closeFile(); process.waitUntilExit(); return data }
+        let maximum = limit ?? (64 << 20)
+        do {
+            while let chunk = try stream.read(upToCount: 65536), !chunk.isEmpty {
+                data.append(chunk)
+                if data.count > maximum {
+                    try? stream.close()
+                    if process.isRunning { process.terminate() }
+                    process.waitUntilExit()
+                    return limit == nil ? nil : data
                 }
-            } catch {
-                stream.closeFile()
-                process.waitUntilExit()
-                return nil
             }
-        } else { data = stream.readDataToEndOfFile() }
+        } catch {
+            try? stream.close()
+            process.waitUntilExit()
+            return nil
+        }
         process.waitUntilExit()
         return process.terminationStatus == 0 || (allowDifferences && process.terminationStatus == 1) ? data : nil
     }
@@ -183,13 +203,17 @@ enum Git {
 
     /// The branch checked out, or a short hash when HEAD is detached.
     static func branch(root: URL) -> String? {
+        func line(_ url: URL) -> String? {
+            guard let data = try? DocumentFile.read(url, limit: 8192) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
         var git = root.appendingPathComponent(".git")
         // In a linked work tree .git is a file naming the real directory.
-        if let pointer = try? String(contentsOf: git, encoding: .utf8), pointer.hasPrefix("gitdir:") {
+        if let pointer = line(git), pointer.hasPrefix("gitdir:") {
             let path = pointer.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
             git = URL(fileURLWithPath: path, relativeTo: root)
         }
-        guard let head = try? String(contentsOf: git.appendingPathComponent("HEAD"), encoding: .utf8) else { return nil }
+        guard let head = line(git.appendingPathComponent("HEAD")) else { return nil }
         let text = head.trimmingCharacters(in: .whitespacesAndNewlines)
         let branchPrefix = "ref: refs/heads/"
         let abbreviatedHashLength = 7

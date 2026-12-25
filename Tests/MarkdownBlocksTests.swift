@@ -3,6 +3,16 @@ import XCTest
 
 /// Markdown read into the blocks its page is made of.
 final class MarkdownBlocksTests: XCTestCase {
+    func testExcessivelyNestedQuotesFallBackToLiteralText() {
+        var blocks = MarkdownParser.parse([String(repeating: "> ", count: 1000) + "Deep"])
+        for _ in 0..<64 {
+            guard case .quote(let nested, _)? = blocks.first else { return XCTFail("Missing quote") }
+            blocks = nested
+        }
+        guard case .code(_, let lines, _)? = blocks.first else { return XCTFail("Missing fallback") }
+        XCTAssertTrue(lines.first?.hasSuffix("Deep") == true)
+    }
+
     private func parse(_ text: String) -> [MarkdownBlock] { MarkdownParser.parse(text.components(separatedBy: "\n")) }
     private func plain(_ pieces: [MarkdownInline]) -> String { pieces.map(\.text).joined() }
     private func t(_ text: String) -> MarkdownInline { MarkdownInline(text: text) }

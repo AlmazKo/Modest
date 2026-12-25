@@ -71,8 +71,10 @@ On the right, in this order (`FindToolbar.order`):
 | Run ▶ (`run`) | Runs the file in the terminal; above `package.json` and `Makefile` — a drop-down list of targets (capsule with an arrow). Tooltip — «Run in the terminal: <command>» | The file can be run (see «Run») |
 | Add Row + (`addrow`) | New table row below the current one | CSV/TSV shown as a table |
 | Table Format (`tableformat`) | Choose the separator, quote character and header setting for this tab | CSV/TSV shown as a table |
-| Model Display (`model`) | Choose Materials, Solid or Wireframe under Display, or toggle Dark background | A 3D scene has loaded |
-| Formatting (`render`) | Toggles `renderMarkdown`. Markdown: `</>`, strikethrough, while markup is hidden. CSV/TSV: `tablecells`, filled, while the table is shown | File is Markdown, CSV, TSV, SVG or a text model |
+| Font Preview (`fontPreview`) | Switch between the specimen and glyph grid, select a face or change weight | A [font](views.md#fonts) has loaded |
+| Model Display (`model`) | Choose Materials, Solid or Wireframe directly, or toggle Dark background below the separator | A 3D scene has loaded |
+| HTML Preview Options (`htmlOptions`) | Choose whether the page runs JavaScript, applies styles and loads images. Highlighted while scripts are enabled. | HTML preview only |
+| Formatting (`render`) | Toggles `renderMarkdown`. HTML uses a globe to preview and angle brackets to return to source. Markdown uses crossed-out angle brackets while markup is hidden. CSV/TSV: `tablecells`, filled, while the table is shown | File is Markdown, HTML, CSV, TSV, SVG or a text model |
 | File Structure (`outline`, list) | Markdown file headings in a popup under the button | Markdown only |
 | Search (`search`, magnifying glass) | Opens and closes the file search bar (⌘F only opens) | Always |
 
@@ -127,7 +129,8 @@ The menu is built from a list of commands (`Command`), keys are provided by the 
 | | Next Conflict / Previous Conflict | none | |
 | | Next / Previous Highlighted Error | F2 / ⇧F2 | |
 | View | Project Files | ⌘1 | Sidebar; disabled if no folder is open |
-| | Soft Wrap, Line Numbers, Show Invisibles, Minimap, Status Bar, Syntax Check, Render Markdown | none | Checkboxes; Render Markdown is disabled if the file has no content to render |
+| | Soft Wrap, Line Numbers, Show Invisibles, Minimap, Status Bar, Syntax Check, Show Preview | none | Checkboxes; Show Preview is disabled if the file has no content to render |
+| | HTML Preview Options | none | HTML preview only. Same three choices as the toolbar menu. |
 | | Side by Side | none | Checkable in a text diff, also available from either pane’s context menu |
 | | Bigger / Smaller / Actual Size | ⌃⇧. / ⌃⇧, / ⌘0 | Font size ±1 and 12 pt; on Markdown pages — page size ±1 and 15 pt |
 | | Collapse / Expand / Collapse All / Expand All | ⌘− / ⌘= / ⇧⌘− / ⇧⌘= | Folding |
@@ -189,38 +192,48 @@ How it works: `Popup.swift`. The Metal view inside the popup is clipped by a lay
 
 A separate window (⌘,) in the style of System Settings: on the left, a list of sections (200 pt, not collapsible), on the right — a column of “islands”. Window width is constant (780 pt), height from 360 pt; the section names itself in the title. Changes take effect immediately, there is no “apply” button. Each setting is stored in `UserDefaults` under its own key; **any can be overridden by a launch argument** `-key value` (`-statusBar YES`, `-caret block`, `-pageSize 18`).
 
-### Appearance
+The sidebar lists **General**, **Editor** and **Keymap**. General opens first. Each section keeps its scroll position while switching sections. Reopening Settings returns to the last section used in the current session.
+
+Type font sizes, row spacing and line spacing directly. Font sizes accept one decimal place with a point or comma. Row spacing uses whole points. Return, Tab or leaving the field applies the typed value. Escape or an invalid value restores the last applied value. Hover over the field to see its range.
+
+↑ and ↓ apply changes immediately and keep the field active. Each step changes a font size by 0.5 pt, file tree row spacing by 1 pt or editor line spacing by 0.1. The arrows stop at the limits.
+
+### General
 
 | Setting | Values | Default | Key |
 |---|---|---|---|
 | Appearance | Follow System, Light, Dark | Follow System | `appearance` (`system`/`light`/`dark`) |
 | Theme | IDEA, IDEA Classic / Darcula, GitHub — each has light and dark variants | IDEA | `theme` |
+| Markdown Text Size | 11–24 pt | 15 | `pageSize` |
+| Sidebar File Tree → Font size | 8–18 pt | 13 | `treeSize` |
+| Sidebar File Tree → Row spacing | 2–10 pt | 6 | `treeSpacing` |
+| Sidebar File Tree → Show indent guides | on/off | on | `treeGuides` |
+| File Tabs → Icons in Tabs | on/off | on | `tabIcons` |
+| File Tabs → Extensions in Tabs | on/off | on | `tabExtensions` |
+| Run → Terminal | Default (app for `.command`) and installed from Terminal, iTerm2, kitty, Ghostty | Default | `runTerminal` (bundle id, empty — Default) |
+
+### Editor
+
+| Setting | Values | Default | Key |
+|---|---|---|---|
 | Font | Default (system monospace) and installed monospace families | Default | `fontFamily` (empty — system) |
+| Size | 8–48 pt | 12 | `fontSize` |
 | Main Weight | Regular styles of the family, from light to bold | Regular of the family | `fontFace` (PostScript name) |
 | Bold Weight | Automatic and styles heavier than the main one | Automatic | `fontBoldFace` |
-| Size | 9–28 pt | 12 | `fontSize` (stored 8–48) |
-| Line Spacing | 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8, 2.0 | 1.1 | `lineSpacing` (accepts 1–3) |
+| Line Spacing | 1–3 | 1.1 | `lineSpacing` |
 | Ligatures | on/off | off | `ligatures` |
 | Caret | Bar, Underline, Block | Bar | `caret` (`bar`/`underline`/`block`) |
-| Markdown Text Size | 11–24 pt | 15 | `pageSize` |
 | Show Invisibles | on/off | off | `showInvisibles` |
 | Spaces and Tabs | All, Selection Only, Trailing Only | All | `whitespace` (`all`/`selection`/`trailing`) |
 | Show Line Endings | on/off | on | `showLineEndings` |
-| Sidebar File Tree → Font size | 11–18 pt | 13 | `treeSize` |
-| Sidebar File Tree → Row spacing | 4, 6, 8, 10 pt | 6 | `treeSpacing` |
-| Sidebar File Tree → Show indent guides | on/off | on | `treeGuides` |
 | Syntax Check | on/off | on | `syntaxErrors` |
 | Autosave | on/off | on | `autosave` |
-| File Tabs → Icons in Tabs | on/off | on | `tabIcons` |
-| File Tabs → Extensions in Tabs | on/off | on | `tabExtensions` |
 | Fold by Default → Imports | on/off | on | `foldImports` |
 | Fold by Default → Comments | on/off | off | `foldComments` |
-| Run → Terminal | Default (app for `.command`) and installed from Terminal, iTerm2, kitty, Ghostty | Default | `runTerminal` (bundle id, empty — Default) |
 
 - **Changing the family resets both weights**; changing the main weight resets the bold: the bold would not be readable if it were not heavier than the text. Weight lists are empty or single-line — selection is disabled.
-- **Font size** in the window is chosen from 9–28, but Bigger/Smaller change it within 8–48: values 8 and 29–48 are not in the Size list.
 - **Difference from IDEA**: default line spacing is 1.1, not 1.2.
-- **Fonts are listed on first opening of the section**, not on launch: this is slow.
+- The first visit to **Editor** loads the monospaced font list.
 
 Settings without a row in the window:
 
@@ -230,7 +243,7 @@ Settings without a row in the window:
 | View | Line Numbers | on | `lineNumbers` |
 | View | Minimap | off | `minimap` |
 | View | Status Bar | off | `statusBar` |
-| View, toolbar button | Render Markdown | on | `renderMarkdown` |
+| View, toolbar button | Show Preview | on | `renderMarkdown` |
 | «…» above tree | File Size / Date Modified / Nothing | File Size | `treeDetail` (`size`/`date`/`none`) |
 | «…» above tree | Git Status Marks | off | `treeGitMarks` |
 | «…» above tree | Hidden Files | on | `treeHiddenFiles` |
@@ -298,6 +311,7 @@ The preview draws its background inside the card. The 40 pt shadow margin stays 
 
 ### Which files
 
+- Search, result previews and symbol lookup open regular files relative to the project directory descriptor. They reject symbolic links below that directory and check size limits before reading.
 - **In git repository** — what git would track: tracked and new non-ignored (`ls-files -co --exclude-standard`), without those removed from the working tree.
 - **Outside git** (or git listed nothing) — folder traversal without hidden files, package contents, and folders `node_modules`, `build`, `target`, `dist`, `out`, `Pods`, `DerivedData`, `vendor`, `venv`; no more than 50,000 files.
 - List is sorted and lives for 5 s for one folder: consecutive letters do not re-list it.
@@ -310,7 +324,7 @@ How it works: `ProjectSearch` (panel `Popup.Panel`, lines `Popup.Row`), `Project
 
 **What can be run** (file must be on disk and open):
 
-- **First line is `#!`**: if file is executable — the file itself, `./'name'`; otherwise what is named in the line, with the file: `/usr/bin/env python3 ./'name'`. Empty `#!` — not a script.
+- An executable file with a shebang runs directly. For other files a shebang must name an absolute interpreter path with plain arguments. Shell syntax, quoting and substitutions disable Run for that shebang. Package script names beginning with a dash or containing NUL are omitted.
 - **Without `#!` — by extension**: `sh`, `command` → `sh`; `bash`; `zsh`; `fish`; `py` → `python3`; `rb` → `ruby`; `js`, `mjs` → `node`; `pl` → `perl`; `php`; `lua`; `swift`.
 - **`package.json`** — scripts from `"scripts"` in file order: `<manager> run '<name>'`. Manager — by lock file nearby: `pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `bun.lock` / `bun.lockb` → bun, otherwise npm.
 - **`Makefile`, `makefile`, `GNUmakefile`** — targets: lines starting with a letter or digit, with name up to `:` of letters, digits, and `_-./`; assignments (`:=`) do not count, duplicate name — once. Command — `make '<target>'`.
@@ -323,17 +337,18 @@ How it works: `ProjectSearch` (panel `Popup.Panel`, lines `Popup.Row`), `Project
 - **Unsaved file is saved before running**, as in IDEA: the file from disk is executed. If saving fails, no run occurs.
 - The command runs from the file's folder; the file name is enclosed in single quotes.
 
-**How the terminal opens**: `modest-run/<name>.command` (permissions 755) is written to a temporary folder:
+Modest creates a fresh `modest-<UUID>.command` in the temporary directory using exclusive creation and mode 0700. The terminal runs this script, which removes itself before changing directories.
 
 ```sh
 #!/bin/sh
+/bin/unlink "$0"
 cd '<file folder>' || exit
 exec "${SHELL:-/bin/zsh}" -l -i -c '<command>'
 ```
 
-and this file is opened by the terminal application. Why: any terminal opens `.command`, executing it in a new window; and the user's shell, launched as login and interactive, gives the script the same PATH as typing manually.
+The interactive login shell uses the user's normal terminal environment.
 
-- **Terminal** — selected in Settings → Run → Terminal; by default — the app that opens `.command` files (macOS has no 'default terminal', this is the closest), otherwise Terminal.
+- **Terminal** — selected in Settings → General → Run → Terminal; by default — the app that opens `.command` files (macOS has no 'default terminal', this is the closest), otherwise Terminal.
 - No terminal or file not written — beep.
 
 How it works: `Runner` in `Run.swift` (`command(for:firstLine:)`, `targets(for:text:)`, `launch`), `AppDelegate.runFile` / `showRunnable` / `runMenu`. Button visibility is recalculated with each `updateTitle`.
@@ -344,7 +359,7 @@ Modest asks git and changes nothing in it: all calls are read commands with `--n
 
 **How it reads**:
 
-- Via the git utility, always off the main thread, on one sequential queue (`Git.queue`). The real binary is used — Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), Command Line Tools, or Xcode; `/usr/bin/git` is not used: it is a stub prompting to install tools. No git means no markers, no status, no file list from git.
+- Modest prefers the Git binary in Command Line Tools or Xcode and then tries Homebrew. It runs Git off the main thread through macOS sandbox-exec with writes to ordinary files, network access, forking and execution of other tools denied. Hooks, filesystem monitors and lazy fetches are disabled. The default output budget is 64 MiB. If the sandbox or Git is unavailable, the query fails.
 - **Repository** — the nearest parent folder with `.git` (symlinks allowed).
 - **File in HEAD** — `git show HEAD:<path>`; **folder status** — `git status --porcelain=v1 -z --ignored=matching` (`matching`: ignored folder is named but not traversed — otherwise `node_modules` takes seconds); **branch** — from file `.git/HEAD` without running git, with linked working trees (`gitdir:`).
 - **When it asks**: after the first frame, on app return, after save and autosave, 0.3 s after disk changes in the open folder, on folder open, rename, re-read. When switching tabs in the same repository, only HEAD of this file is asked — one process instead of three.
@@ -406,14 +421,17 @@ How it works: `AboutPanel.make()`, `AboutView` in `AboutView.swift`.
 
 Debug launch: `MODEST_DUMP=<file>` and `MODEST_DO="step,step,…"`; override settings with an argument (`-statusBar YES`), not a toggle step — the launch writes to the same defaults as the user editor.
 
+To reproduce a replacement during startup, set `MODEST_TRACE=open-barrier` together with `MODEST_DUMP`. After writing `snapshot ready` to the trace, the loader waits up to 12 seconds for one byte on stdin. The test replaces the file during this pause. In a step sequence, `expect:loading` verifies that the current tab is still loading and `wait:loaded` waits for completion.
+
 | What | Steps | What to check |
 |---|---|---|
 | Toolbar buttons | `toolbarpress:render` / `run` / `search` / `outline` / `addrow` (menu button — `errors`, `run` over targets — opens menu) | Colors — `MODEST_SNAPSHOT=<png>` → `<png>.window.png`; button glass — only in the real window |
 | Toolbar button menu | `toolbarclick:<tooltip>` — only in the active window, intercepts screen | screenshot of the real window |
 | Sidebar width | `sidebarwidth:N` | `@frames`, `@sidebar collapsed` |
+| HTML | `wait:html` waits for WebKit to finish loading. Use `toolbarpress:render` to switch views and `htmloption:javascript`, `htmloption:styles` or `htmloption:images` to toggle menu items. | `@html` with the page title, loading or off |
 | Menu | `menukey:cmd+shift+z`, command name as step (`toggleSidebar`, `toggleRenderMarkdown`…; `goToLine` opens a modal dialog) | `@menu File > …` — File items with keys |
 | Status bar | `-statusBar YES`, `goto:L:C`, `carets:…`, `cellgo:R:C[:+]` | `@status` — displayed elements left to right; `@title` — tab bar title and status; `@encoding` |
-| Settings | `MODEST_SETTINGS=<png>`, `MODEST_SETTINGS_ROW=0\|1` | screenshot of settings window |
+| Settings | `MODEST_SETTINGS=<png>`, `MODEST_SETTINGS_ROW=0\|1\|2` | General, Editor or Keymap screenshot |
 | Folder search | `gotofile:<text>`, `findinfiles:<text>`, `searchmask:<mask>`, `searchopt:0\|1\|2`, `searchkey:down\|up\|tab\|enter\|esc`, `searchbutton`, then `wait:` | `@search` — tab, folder, query, status, location, preview and lines (found in `{}`, selected — `<`); `<png>.search.png`, `<png>.preview.png` |
 | Run | `run`, `runpick:N` | `@run` — `[command]`, `button`, `targets: name = command`, `ran in <terminal>: <command> via <.command path>`; terminal does not open |
 | Commit history | `commits`, `commits:<query>`, `commits:bottom`, `commits:select:1:3`, `commits:double:2`, `commits:review`, `commits:esc`, `review:N`, `review:next`, `review:prev`, `review:older`, `review:newer`, `review:info`, `review:caption`, `review:done`, `treedo:exitreview`, `treedo:doubleclick`, `tab:N`, `closetab`. Wait for the Git branch, history results and displayed diff with `wait:branch`, `wait:history` and `wait:patch`. | `@commits`, `@reference`, `@commitnav`, `@caption`, `@captiontip`, `@commitinfo`, `@review`, `<png>.commit.png` |

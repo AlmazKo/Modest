@@ -58,7 +58,7 @@ import QuartzCore
         scale = window?.backingScaleFactor ?? Boot.scale
         theme = Theme.named(Settings.themeFamily, dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let was = atlas?.key
-        atlas = EditorView.atlas(scale: scale)
+        atlas = EditorView.atlas(scale: scale, theme: theme)
         let c = theme.background
         clearColor = MTLClearColor(red: c.redComponent, green: c.greenComponent, blue: c.blueComponent, alpha: 1)
         styleChanged(atlasChanged: was != atlas.key)
@@ -178,9 +178,8 @@ import QuartzCore
 
     private func render(_ rpd: MTLRenderPassDescriptor) -> MTLCommandBuffer {
         build()
-        var again = otherAtlasReset()
-        if atlas.didReset { atlas.didReset = false; again = true }
-        if again { build() }
+        if otherAtlasReset() { build() }
+        atlas.retryIfNeeded { build() }
         return GPU.pass(inst, rpd, width: viewW, height: viewH, atlas: atlas, batches: batches)
     }
 

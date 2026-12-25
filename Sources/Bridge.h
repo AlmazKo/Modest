@@ -34,5 +34,19 @@ const TSLanguage *tree_sitter_php(void);
 const TSLanguage *tree_sitter_scala(void);
 const TSLanguage *tree_sitter_r(void);
 const TSLanguage *tree_sitter_hcl(void);
+const TSLanguage *tree_sitter_objc(void);
+const TSLanguage *tree_sitter_http(void);
+const TSLanguage *tree_sitter_proto(void);
+const TSLanguage *tree_sitter_graphql(void);
+const TSLanguage *tree_sitter_strings(void);
+const TSLanguage *tree_sitter_nginx(void);
+const TSLanguage *tree_sitter_wesl(void);
 
 #import "ModelSource.h"
+
+// Swift cannot call the variadic shm_open directly.
+#include <sys/mman.h>
+#include <fcntl.h>
+static inline int modelSharedMemory(const char *name) {
+    return shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+}

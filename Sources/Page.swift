@@ -42,7 +42,7 @@ import Metal
 /// page's top — and then only what is in sight is drawn. Prose is in the system's font, code in the editor's; where
 /// a line breaks and where its glyphs stand is CoreText's typesetting, the glyphs are bitmaps in `ProseAtlas`, and a
 /// picture is drawn where an atlas keeps its emoji.
-@MainActor final class PageCanvas: MetalCanvas, FindTarget {
+@MainActor final class PageCanvas: VerticalCanvas, PreviewFindTarget {
     weak var owner: Page?
     /// Where the file is: a picture's or a link's path is from here.
     var folder: URL?
@@ -90,8 +90,7 @@ import Metal
     /// How wide the page's column is: no picture in a line is wider.
     private var columnW = 0
     private var anchors = [(line: Int, y: Int)](), slugs = [String: Int]()
-    private var contentH = 0, laidOutW = -1
-    private var scrollY = 0
+    private var laidOutW = -1
     private var opened = ""
     private let prose = ProseAtlas.shared
 
@@ -104,7 +103,6 @@ import Metal
     private static let lift = NSAttributedString.Key("modest.page.lift")
 
     private var cw: Int { atlas.cellW }
-    private var ch: Int { atlas.cellH }
     /// The page's base size, the user's to set (`Settings.pageSize`): the prose is that, every heading a multiple of
     /// it, and the code a little under it — a fixed face reads larger than a proportional one of the same size.
     private var textSize: CGFloat { (Settings.pageSize * scale).rounded() }
@@ -267,6 +265,7 @@ import Metal
             if let path = piece.picture {
                 if let url = resolve(path), let shown = pictureSize(url) {   // beside the file: the picture itself, standing on the line
                     let w = max(1, min(Int(shown.width * scale), columnW)), h = max(1, Int(shown.height * CGFloat(w) / shown.width))
+                    guard max(w, h) <= 16384, w <= 16_000_000 / h else { continue }
                     a.picture = inlinePictures.count
                     inlinePictures.append((url, w, h))
                     out.append(room(w, h, font, a))
@@ -562,7 +561,8 @@ import Metal
 
     // MARK: Pictures
 
-    private static var sizes = [URL: NSSize?]()   // a picture's own size, in points; nil in it — no picture there
+    private lazy var assets = folder.flatMap(DocumentFile.Directory.init)
+    private var sizes = [URL: NSSize?]()   // a picture's own size, in points; nil in it — no picture there
     private var textures = [String: MTLTexture]()
     private var loading = Set<String>()
 
@@ -607,12 +607,21 @@ import Metal
         return link
     }
 
+    // Check both the native pixel count and the display size on every read.
+    nonisolated private static func image(_ data: Data) -> NSImage? {
+        guard let image = NSImage(data: data), image.size.width >= 1, image.size.height >= 1,
+              image.size.width * image.size.height <= 16_000_000,
+              image.representations.allSatisfy({ rep in
+                  rep.pixelsHigh <= 0 || rep.pixelsWide <= 16_000_000 / rep.pixelsHigh
+              }) else { return nil }
+        return image
+    }
+
     /// A picture's own size, in points; nil — none there that can be read. Known once a page has looked.
     private func pictureSize(_ url: URL) -> NSSize? {
-        if let known = Self.sizes[url] { return known }
-        var size = NSImage(contentsOf: url).map(\.size)
-        if let s = size, s.width < 1 || s.height < 1 { size = nil }
-        Self.sizes[url] = .some(size)
+        if let known = sizes[url] { return known }
+        let size = (try? assets?.read(url, limit: 32 << 20)).flatMap { Self.image($0)?.size }
+        sizes[url] = .some(size)
         return size
     }
 
@@ -622,6 +631,7 @@ import Metal
         if let url = resolve(path) {
             if let size = pictureSize(url) {
                 let w = min(Int(size.width * scale), width), h = max(1, Int(size.height * CGFloat(w) / size.width))
+                guard w > 0, max(w, h) <= 16384, w <= 16_000_000 / h else { return }
                 pictures.append(Picture(x: x, y: y, w: w, h: h, url: url))
                 y += h
                 return
@@ -638,11 +648,11 @@ import Metal
         let key = "\(picture.url.path)|\(picture.w)|\(picture.h)"
         if let found = textures[key] { return found }
         guard loading.insert(key).inserted else { return nil }
-        let url = picture.url, w = picture.w, h = picture.h
+        let url = picture.url, w = picture.w, h = picture.h, assets = assets
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var pixels = [UInt8](repeating: 0, count: w * h * 4)
             let drawn: Bool = pixels.withUnsafeMutableBytes { raw in
-                guard let image = NSImage(contentsOf: url), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                guard let data = try? assets?.read(url, limit: 32 << 20), let image = Self.image(data), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
                       let context = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
                 context.interpolationQuality = .high
@@ -666,11 +676,6 @@ import Metal
     }
 
     // MARK: What is drawn
-
-    private func clampScroll() { scrollY = min(max(scrollY, 0), max(0, contentH - viewH)) }
-
-    private var thumb: (at: Int, length: Int)? { ScrollBar.thumb(content: contentH, room: viewH, offset: scrollY, origin: 0, scale: scale) }
-    private var bar = ScrollBar()
 
     override func build() {
         inst.removeAll(keepingCapacity: true)
@@ -740,11 +745,7 @@ import Metal
                 batches.append(GPU.Batch(count: 1, atlas: atlas.texture, pictures: atlas.pictures))
             }
         }
-        if let thumb {
-            let fill = bar.fill(edge: viewW, thumb: thumb, ink: theme.fg, scale: scale)
-            inst.append(contentsOf: fill)
-            batches.append(GPU.Batch(count: fill.count, atlas: atlas.texture, pictures: atlas.pictures))
-        }
+        drawScrollBar()
     }
 
     // MARK: Find in the rendered page
@@ -880,34 +881,11 @@ import Metal
         redraw()
     }
 
-    private func scroll(by dy: Int) {
-        scrollY += dy
-        clampScroll()
-        drawWithScreen()
-    }
-
-    private var wheel = WheelAxis()
-    override func scrollWheel(with event: NSEvent) {
-        let dy = wheel.deltas(of: event).dy
-        scroll(by: -Int((dy * (event.hasPreciseScrollingDeltas ? scale : CGFloat(ch))).rounded()))
-    }
-
     // View > Zoom In and Out, with the page shown, are of the page's text.
     @objc func zoomIn(_ sender: Any?) { Settings.pageSize += 1 }
     @objc func zoomOut(_ sender: Any?) { Settings.pageSize -= 1 }
     @objc func zoomReset(_ sender: Any?) { Settings.pageSize = 15 }
 
-    override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
-    override func moveUp(_ sender: Any?) { scroll(by: -ch) }
-    override func moveDown(_ sender: Any?) { scroll(by: ch) }
-    override func pageUp(_ sender: Any?) { scroll(by: -(viewH - 2 * ch)) }
-    override func pageDown(_ sender: Any?) { scroll(by: viewH - 2 * ch) }
-    override func scrollPageUp(_ sender: Any?) { pageUp(sender) }
-    override func scrollPageDown(_ sender: Any?) { pageDown(sender) }
-    override func moveToBeginningOfDocument(_ sender: Any?) { scroll(by: -contentH) }
-    override func moveToEndOfDocument(_ sender: Any?) { scroll(by: contentH) }
-    override func scrollToBeginningOfDocument(_ sender: Any?) { scroll(by: -contentH) }
-    override func scrollToEndOfDocument(_ sender: Any?) { scroll(by: contentH) }
     override func insertText(_ insertString: Any) {
         if insertString as? String == " " { pageDown(nil) } else { NSSound.beep() }   // the page is for reading: the text is changed in the editor
     }
@@ -1016,38 +994,25 @@ import Metal
 
     // MARK: The mouse
 
-    private func point(_ event: NSEvent) -> (x: Int, y: Int) {
-        let p = convert(event.locationInWindow, from: nil)
-        return (Int(p.x * scale), Int(p.y * scale))
-    }
-
     private func link(at p: (x: Int, y: Int)) -> Int? {
         let y = p.y + scrollY
         return spots.first { p.x >= $0.x && p.x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.h }?.link
     }
 
-    private func overBar(_ p: (x: Int, y: Int)) -> Bool { thumb != nil && p.x >= viewW - ScrollBar.reach(scale) }
     private var pressed: Int?
     private var dragged = false
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        let p = point(event)
+        super.mouseDown(with: event)
         pressed = nil
         dragged = false
-        if overBar(p), let thumb { bar.take(pointer: p.y, thumb: thumb); dragBar(p); return }
+        guard bar.grab == nil else { return }
+        let p = point(event)
         pressed = link(at: p)
         guard let at = place(at: p) else { return }
         if event.clickCount >= 2 { select(around: at, wholeRow: event.clickCount >= 3); pressed = nil }
         else if event.modifierFlags.contains(.shift), anchor != nil { head = at; pressed = nil }
         else { anchor = at; head = at }
-        redraw()
-    }
-
-    private func dragBar(_ p: (x: Int, y: Int)) {
-        guard let thumb, let to = bar.offset(pointer: p.y, thumb: thumb.length, content: contentH, room: viewH, origin: 0) else { return }
-        scrollY = to
-        clampScroll()
         redraw()
     }
 
@@ -1064,25 +1029,14 @@ import Metal
     }
 
     override func mouseUp(with event: NSEvent) {
-        if bar.grab != nil { bar.grab = nil; redraw(); return }
+        if bar.grab != nil { super.mouseUp(with: event); return }
         if let pressed, !dragged, link(at: point(event)) == pressed { follow(links[pressed]) }   // a click on a link, not a selection begun on it
         pressed = nil
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
-    }
-
     override func mouseMoved(with event: NSEvent) {
-        let p = point(event), over = overBar(p)
-        if over != bar.hover { bar.hover = over; redraw() }
-        (over ? NSCursor.arrow : link(at: p) != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if bar.hover { bar.hover = false; redraw() }
+        super.mouseMoved(with: event)
+        (bar.hover ? NSCursor.arrow : link(at: point(event)) != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
     }
 
     /// A link followed: a heading of this page, a page of the web, or a file — which the window opens.
@@ -1163,7 +1117,7 @@ import Metal
             }
         }
         let bench = ProcessInfo.processInfo.environment["MODEST_PAGE_BENCH"] != nil ? " [build: " + debugBench() + " | again: " + debugBench() + "]" : ""
-        return "\(blocks.count) blocks, \(rows.count) rows, text \(Int(Settings.pageSize)) pt\(bench), \(pictures.count) pictures, \(links.count) links, height \(contentH), top \(scrollY)"
+        return "\(blocks.count) blocks, \(rows.count) rows, text \(String(format: "%g", Settings.pageSize)) pt\(bench), \(pictures.count) pictures, \(links.count) links, height \(contentH), top \(scrollY)"
             + (opened.isEmpty ? "" : ", opened \(opened)") + (chosen == nil ? "" : ", selected \(selectedText.debugDescription)") + " | " + blocks.prefix(12).map(name).joined(separator: " | ")
     }
 }

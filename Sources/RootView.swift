@@ -22,13 +22,12 @@ final class RootView: NSView {
                 addSubview(review)
                 tint()
             }
-            for view in [table, notice, status] { view?.isHidden = review != nil }
+            for view in [table, notice, noticeField, status] { view?.isHidden = review != nil }
             editor.isHidden = review != nil || notice != nil || table != nil
             arrange()
         }
     }
     var topInset: CGFloat = 0 { didSet { arrange() } }
-    /// Takes the editor's place while it is set: a file that could not be opened.
     /// The find strip: under the toolbar, on the same blurred bar, which grows to hold it.
     var strip: NSView? {
         didSet {
@@ -37,8 +36,22 @@ final class RootView: NSView {
             arrange()
         }
     }
+    /// A preview's input stays in the toolbar strip while the canvas scrolls underneath.
+    var noticeField: NSTextField? {
+        didSet {
+            guard oldValue !== noticeField else { return }
+            oldValue?.removeFromSuperview()
+            if let noticeField {
+                noticeField.isHidden = review != nil
+                addSubview(noticeField)
+            }
+            arrange()
+        }
+    }
+
     var notice: NSView? {
         didSet {
+            if oldValue !== notice { noticeField = nil }
             oldValue?.removeFromSuperview()
             if let notice { addSubview(notice) }
             editor.isHidden = review != nil || notice != nil || table != nil
@@ -141,6 +154,11 @@ final class RootView: NSView {
         if let strip {
             place(strip, NSRect(x: 0, y: top, width: bounds.width, height: FindToolbar.stripHeight))
             top += FindToolbar.stripHeight
+        }
+        if let field = noticeField, review == nil {
+            let height = field.intrinsicContentSize.height
+            place(field, NSRect(x: 12, y: top + 8, width: max(0, bounds.width - 24), height: height))
+            top += height + 16
         }
         if let review {
             place(review, NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top)))

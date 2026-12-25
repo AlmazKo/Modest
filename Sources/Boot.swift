@@ -14,6 +14,7 @@ enum Boot {
     /// `rest` is the whole file's bytes when `buffer` holds only its start (see DocumentFile.stagedSize).
     struct File {
         let url: URL
+        let stamp: Stamp
         let buffer: TextBuffer
         let language: Language
         let tree: SyntaxTree.Preparation?
@@ -30,7 +31,11 @@ enum Boot {
     private static func gpuWork() {
         _ = GPU.pipeline
         atlas.withLock { slot in
-            let built = GlyphAtlas(key: .current(scale: scale), device: GPU.device)
+            // Warm up before AppKit starts. The view checks the effective appearance before reuse.
+            let mode = Settings.savedAppearance
+            let dark = mode == .dark || (mode == .system && UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark")
+            let theme = Theme.named(Settings.themeFamily, dark: dark)
+            let built = GlyphAtlas(key: .current(scale: scale), theme: theme, device: GPU.device)
             GPU.warmUp(built.texture)
             slot = built
         }
@@ -51,15 +56,24 @@ enum Boot {
     private static func fileWork(_ path: String?) -> sending File? {
         guard let path else { return nil }
         let url = URL(fileURLWithPath: path)
-        guard !ModelFile.binary(url), let data = try? DocumentFile.read(url),
-              let (text, staged) = DocumentFile.first(of: data) else { return nil }   // not text: left for open(_:) to say so
+        guard !ModelFile.binary(url), !FontFile.handles(url), !SQLiteFile.recognizes(url), !PictureSource.binary(url),
+              let snapshot = try? DocumentFile.snapshot(url),
+              let (text, staged) = DocumentFile.first(of: snapshot.data) else { return nil }   // not text: left for open(_:) to say so
+        let data = snapshot.data
         let buffer = text.buffer
         let language = Language(url: url, lines: buffer.lines, bytes: data.count)
         let tree: SyntaxTree.Preparation?
         if case .code(let code) = language, code != .json || (!staged && !Highlighter.largeJSON(buffer.lines)) {
             tree = SyntaxTree.Preparation(code, buffer.lines)
         } else { tree = nil }
-        return File(url: url, buffer: buffer, language: language, tree: tree, rest: staged ? data : nil, encoding: text.encoding, exact: text.exact)
+        // The integration test replaces the path after decoding but before the window takes the file.
+        if Trace.mode == "open-barrier", getenv("MODEST_DUMP") != nil {
+            Trace.mark("snapshot ready")
+            var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            var signal: UInt8 = 0
+            guard poll(&input, 1, 12000) == 1, read(STDIN_FILENO, &signal, 1) == 1 else { exit(2) }
+        }
+        return File(url: url, stamp: snapshot.stamp, buffer: buffer, language: language, tree: tree, rest: staged ? data : nil, encoding: text.encoding, exact: text.exact)
     }
 
     static func start() {

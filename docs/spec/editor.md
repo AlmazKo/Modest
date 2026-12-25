@@ -256,7 +256,7 @@ Where VS Code and Sublime differ from IDEA (— no key; unnamed — same as IDEA
 | Go to File / Go to Line / File Structure / Go to Declaration | ⌘P / ⌃G / ⇧⌘O / F12 | ⌘P / ⌃G / ⌘R / F12, ⌥⌘↓ |
 | Back / Forward / Matching Brace | ⌃- / ⌃⇧- / ⇧⌘\ | ⌃- / ⌃⇧- / ⌃M |
 | Next / Previous Change, Error | ⌥F5 / ⌥⇧F5, F8 / ⇧F8 | ⌃. / ⌃,, F4 / ⇧F4 |
-| Project Files / Soft Wrap / Render Markdown | ⌘B / ⌥Z / ⇧⌘V | — / — / — |
+| Project Files / Soft Wrap / Show Preview | ⌘B / ⌥Z / ⇧⌘V | — / — / — |
 | Font Size + / − | ⌘= / ⌘- | ⌘= / ⌘- |
 | Collapse / Expand | ⌥⌘[ / ⌥⌘] | ⌥⌘[ / ⌥⌘] |
 | Select Tab #1…#9 / Last Tab | ⌃1…⌃9 / ⌃0 | ⌘1…⌘9 / — |

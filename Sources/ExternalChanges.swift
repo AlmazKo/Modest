@@ -90,6 +90,7 @@ struct DiskCheck: Sendable {
     }
 
     struct Revision: Sendable {
+        let source: Stamp
         let disk: TextLines
         let encoding: FileEncoding
         let crlf, exact: Bool
@@ -99,8 +100,8 @@ struct DiskCheck: Sendable {
 
     func read() async -> Revision? {
         await Task.detached(priority: .userInitiated) { () -> Revision? in
-            guard let data = try? DocumentFile.read(url),
-                  let decoded = TextBuffer.decode(data, prefer: encoding) else { return nil }
+            guard let snapshot = try? DocumentFile.snapshot(url), snapshot.stamp == stamp,
+                  let decoded = TextBuffer.decode(snapshot.data, prefer: encoding) else { return nil }
             let disk = decoded.buffer.lines
             var merged: TextLines?
             if let local, decoded.exact {
@@ -114,7 +115,7 @@ struct DiskCheck: Sendable {
                     }
                 }
             } else if local == nil { merged = disk }
-            return Revision(disk: disk, encoding: decoded.encoding, crlf: decoded.buffer.crlf,
+            return Revision(source: snapshot.stamp, disk: disk, encoding: decoded.encoding, crlf: decoded.buffer.crlf,
                             exact: decoded.exact, merged: merged, needsSave: local != nil && merged != disk)
         }.value
     }
@@ -134,7 +135,8 @@ struct DiskCheck: Sendable {
             doc.declined = stamp
             return .conflict
         }
-        doc.onDisk = stamp
+        doc.htmlOptions = .init()
+        doc.onDisk = revision.source
         doc.declined = nil
         doc.encoding = revision.encoding
         doc.editor.readOnly = !revision.exact

@@ -185,7 +185,10 @@ enum MarkdownParser {
 
     // MARK: Blocks
 
-    private static func blocks(_ lines: [Line], _ context: Context) -> [MarkdownBlock] {
+    private static func blocks(_ lines: [Line], _ context: Context, depth: Int = 0) -> [MarkdownBlock] {
+        if depth >= 64, let first = lines.first {
+            return [.code(language: "", lines: lines.map(\.text), line: first.number)]
+        }
         var out = [MarkdownBlock](), i = 0
         let n = lines.count
         while i < n {
@@ -221,8 +224,8 @@ enum MarkdownParser {
                     else { break }
                     i += 1
                 }
-                if let first = body.first, let kind = alert(first.text) { out.append(.alert(kind, blocks(Array(body.dropFirst()), context), line: number)) }
-                else { out.append(.quote(blocks(body, context), line: number)) }
+                if let first = body.first, let kind = alert(first.text) { out.append(.alert(kind, blocks(Array(body.dropFirst()), context, depth: depth + 1), line: number)) }
+                else { out.append(.quote(blocks(body, context, depth: depth + 1), line: number)) }
                 continue
             }
             if let first = marker(s) {
@@ -254,7 +257,7 @@ enum MarkdownParser {
                         task = done
                         body[0].text = String(body[0].text.dropFirst(4))
                     }
-                    items.append(MarkdownItem(task: task, blocks: blocks(body, context)))
+                    items.append(MarkdownItem(task: task, blocks: blocks(body, context, depth: depth + 1)))
                     var j = i   // blank lines between two items do not end the list
                     while j < n, blank(lines[j].text) { j += 1 }
                     if j < n, let next = marker(lines[j].text), next.indent == first.indent, next.ordered == first.ordered { i = j }
@@ -465,7 +468,13 @@ enum MarkdownParser {
         return merged
     }
 
-    private static func scan(_ c: [Character], _ base: MarkdownInline, _ context: Context, _ out: inout [MarkdownInline]) {
+    private static func scan(_ c: [Character], _ base: MarkdownInline, _ context: Context, _ out: inout [MarkdownInline], depth: Int = 0) {
+        if depth >= 64 {
+            var literal = base
+            literal.text = String(c)
+            out.append(literal)
+            return
+        }
         var i = 0, plain = ""
         func flush(_ out: inout [MarkdownInline]) {
             guard !plain.isEmpty else { return }
@@ -530,7 +539,7 @@ enum MarkdownParser {
                 flush(&out)
                 var inner = base
                 inner.link = found.destination
-                scan(Array(found.label), inner, context, &out)
+                scan(Array(found.label), inner, context, &out, depth: depth + 1)
                 i = found.end
                 continue
             }
@@ -610,7 +619,7 @@ enum MarkdownParser {
                             if length != 1 { inner.bold = true }
                             if length != 2 { inner.italic = true }
                         }
-                        scan(Array(c[(i + length + (n - length))..<close]), inner, context, &out)
+                        scan(Array(c[(i + length + (n - length))..<close]), inner, context, &out, depth: depth + 1)
                         i = close + length
                         done = true
                     }
