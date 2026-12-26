@@ -97,7 +97,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     private var beforeReview: (expanded: [FileNode], selection: FileNode?, origin: NSPoint, document: URL?)?
 
     func showReview(_ mode: CommitReview?) {
-        endSearch()
+        search.end()
         selecting = true
         defer { selecting = false }
         if review == nil, mode != nil {
@@ -232,18 +232,20 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     }
 
     override func loadView() {
-        outline.configure(column: "name", style: .sourceList)
-        updateMetrics()
-        outline.dataSource = self
-        outline.delegate = self
+        outline.configureSidebar(in: scroll, owner: self)
         outline.target = self
         outline.action = #selector(clicked)
         outline.doubleAction = #selector(doubleClicked)
         outline.onReturn = { [weak self] in self?.activate(row: self?.outline.selectedRow ?? -1) }
         outline.onCommandReturn = { [weak self] in self?.rootChosen() }
-        outline.onKey = { [weak self] in self?.speedSearch($0) ?? false }
-        outline.onLeave = { [weak self] in if self?.browsing == false { self?.endSearch() } }
-        outline.allowsTypeSelect = false   // typing is the speed search's
+        outline.onKey = { [weak self] event in
+            guard let self else { return false }
+            if search.handle(event) { return true }
+            guard event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option]).isEmpty, let review else { return false }
+            review.onDone?()
+            return true
+        }
+        outline.onLeave = { [weak self] in if self?.browsing == false { self?.search.end() } }
         let menu = NSMenu()
         menu.delegate = self
         let asRoot = menu.addItem(withTitle: String(localized: .treeOpenAsRoot), action: #selector(openAsRoot), keyEquivalent: "\r")
@@ -270,12 +272,6 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: Settings.changed, object: nil)
         scroll.wantsLayer = true
         fade.colors = [0.0, 0.0, 0.85, 1.0].map { NSColor.black.withAlphaComponent($0).cgColor }
-        scroll.documentView = outline
-        scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay      // over the rows, not a strip of its own beside them
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.automaticallyAdjustsContentInsets = false   // it begins under the heading, not under the toolbar
         parentPath.font = .systemFont(ofSize: 13)
         parentPath.lineBreakMode = .byTruncatingHead
         parentPath.setContentCompressionResistancePriority(.init(248), for: .horizontal)
@@ -321,24 +317,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         headerRule.borderWidth = 0
         headerRule.fillColor = .separatorColor
         afterHeading = heading.trailingAnchor.constraint(lessThanOrEqualTo: tools.leadingAnchor, constant: -7)
-        let icon = NSImage(size: NSSize(width: 12, height: 14), flipped: true) { _ in
-            let path = NSBezierPath()
-            path.lineWidth = 1.3
-            path.appendOval(in: NSRect(x: 0.75, y: 0.75, width: 4, height: 4))
-            path.appendOval(in: NSRect(x: 6.75, y: 2.75, width: 4, height: 4))
-            path.move(to: NSPoint(x: 2.75, y: 4.75))
-            path.line(to: NSPoint(x: 2.75, y: 13))
-            path.move(to: NSPoint(x: 2.75, y: 9.75))
-            path.line(to: NSPoint(x: 6.75, y: 9.75))
-            path.curve(to: NSPoint(x: 8.75, y: 7.75), controlPoint1: NSPoint(x: 7.85, y: 9.75), controlPoint2: NSPoint(x: 8.75, y: 8.85))
-            path.line(to: NSPoint(x: 8.75, y: 6.75))
-            path.lineCapStyle = .round
-            NSColor.black.setStroke()
-            path.stroke()
-            return true
-        }
-        icon.isTemplate = true
-        branchIcon.image = icon
+        branchIcon.image = FileIcon.branch
         branchIcon.contentTintColor = .controlAccentColor
         branchIcon.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(showBranchMenu)))
         branchLabel.setAccessibilityLabel(String(localized: .fileBranch))
@@ -408,7 +387,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
             emptyNote.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 28),
         ])
         // The speed search's query, over the folder's name: in the middle, kept inside the sidebar.
-        searchPopup.isHidden = true
+        let searchPopup = self.search.popup
         searchPopup.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(searchPopup)
         let middle = searchPopup.centerXAnchor.constraint(equalTo: head.centerXAnchor)
@@ -441,7 +420,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
 
     func show(_ folder: URL, revealing file: URL?) {
         _ = view
-        endSearch()
+        search.end()
         reading.removeAll()
         lists.removeAll()
         expandedBefore = []
@@ -578,7 +557,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
 
     /// Up and Down walk the tree and the editor follows: each file the selection lands on is shown.
     func outlineViewSelectionDidChange(_ notification: Notification) {
-        guard !selecting, let node = outline.item(atRow: outline.selectedRow) as? FileNode else { return }
+        guard !selecting, !search.selecting, let node = outline.item(atRow: outline.selectedRow) as? FileNode else { return }
         browse(node)
     }
 
@@ -632,21 +611,10 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         }
     }
 
-    private var treeFont = NSFont.systemFont(ofSize: 13)
-    private var showsGuides = true
-
-    private func updateMetrics() {
-        let size = Settings.treeSize
-        treeFont = .systemFont(ofSize: size)
-        showsGuides = Settings.treeGuides
-        let height = ceil(size * 1.2) + CGFloat(Settings.treeSpacing)
-        if outline.rowHeight != height { outline.rowHeight = height }
-    }
-
     private var listsIgnored = Settings.treeIgnoredFiles
     private var listsHidden = Settings.treeHiddenFiles
     @objc private func settingsChanged() {
-        updateMetrics()
+        outline.updateMetrics()
         if compact != Settings.treeCompactFolders {   // other rows altogether: the outline is asked for all of them again
             compact.toggle()
             lists.removeAll()
@@ -674,7 +642,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         }
         outline.enumerateAvailableRowViews { [self] view, row in
             guard let node = outline.item(atRow: row) as? FileNode else { return }
-            (view as? GuideRowView)?.showsGuides = showsGuides
+            (view as? GuideRowView)?.showsGuides = outline.showsGuides
             if let cell = view.view(atColumn: 0) as? FileCell { configure(cell, for: node) }
         }
     }
@@ -798,102 +766,12 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
 
     // MARK: Speed search
 
-    /// Typing in the tree looks for a name among the rows on screen — what the open folders hold, not what is folded
-    /// away — as IDEA's speed search does: the parts found are tinted, the selection goes to the first row that has
-    /// them, ↑ ↓ go from one such row to the next, Return opens it; Esc, a click or the keyboard leaving ends it.
-    /// Going from row to row opens nothing; only a search that leaves one file shows it, as the arrows would.
-    private var query = ""
-    private var found = [ObjectIdentifier: [NSRange]]()
-    private var foundRows = [Int]()
-    private let searchPopup = SearchPopup()
-    var visibleSearch: String? { searchPopup.isHidden ? nil : query }
-
-    private func speedSearch(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        switch event.keyCode {
-        case 53:   // Esc
-            if query.isEmpty, let review { review.onDone?(); return true }
-            guard !query.isEmpty else { return false }
-            endSearch()
-        case 51:   // Delete
-            guard !query.isEmpty else { return false }
-            if query.count == 1 {
-                endSearch()
-            } else {
-                query.removeLast()
-                searchChanged()
-            }
-        case 125, 126:   // ↓ ↑
-            guard !query.isEmpty else { return false }
-            searchStep(event.keyCode == 125 ? 1 : -1)
-        case 36, 76:   // Return
-            guard !query.isEmpty else { return false }
-            searchOpen()
-        default:
-            guard let typed = event.characters, typed.count == 1, let scalar = typed.unicodeScalars.first,
-                  scalar.value >= 32, scalar.value < 0xF700, !(query.isEmpty && typed == " ") else { return false }
-            typeSearch(typed)
-        }
-        return true
-    }
-
-    /// Longer than this a name is not looked for: the keys after it are let go.
-    static let queryLimit = 24
-
-    func typeSearch(_ text: String) {
-        let longer = String((query + text).prefix(FileTreeController.queryLimit))
-        guard longer != query else { return }
-        query = longer
-        // Esc is caught as it comes in, before AppKit hands it out: in the active window it never reached the tree.
-        if escapes == nil {
-            escapes = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, event.keyCode == 53, event.window === self.outline.window,
-                      event.modifierFlags.intersection([.command, .control, .option]).isEmpty, !self.query.isEmpty else { return event }
-                self.endSearch()
-                return nil
-            }
-        }
-        searchChanged()
-    }
-    private var escapes: Any?
-
-    /// The rows are found again; the selection stays where it is if its row still matches, else goes to the next one that does.
-    private func searchChanged(moving: Bool = true) {
-        found.removeAll()
-        foundRows.removeAll()
-        for row in 0..<outline.numberOfRows {
-            guard let node = outline.item(atRow: row) as? FileNode, let parts = FileTreeController.match(label(node), query) else { continue }
-            found[ObjectIdentifier(node)] = parts
-            foundRows.append(row)
-        }
-        if moving, let row = foundRows.first(where: { $0 >= max(outline.selectedRow, 0) }) ?? foundRows.first { quietlySelect(row) }
-        searchPopup.show(query, missed: foundRows.isEmpty)
-        restyle()
-        // A folder still being read may contain another match.
-        if moving, (review != nil || reading.isEmpty), foundRows.count == 1, let node = outline.item(atRow: foundRows[0]) as? FileNode { browse(node) }
-    }
-
-    func searchStep(_ by: Int) {
-        let at = outline.selectedRow
-        if let row = by > 0 ? foundRows.first(where: { $0 > at }) : foundRows.last(where: { $0 < at }) { quietlySelect(row) }
-    }
-
-    func searchOpen() {
-        let row = outline.selectedRow
-        endSearch()
-        activate(row: row)
-    }
-
-    func endSearch() {
-        guard !query.isEmpty else { return }
-        if let escapes { NSEvent.removeMonitor(escapes) }
-        escapes = nil
-        searchPopup.isHidden = true
-        query = ""
-        found.removeAll()
-        foundRows.removeAll()
-        restyle()
-    }
+    private lazy var search = TreeSearch<FileNode>(outline, label: { [weak self] in self?.label($0) ?? $0.name },
+        restyle: { [weak self] in self?.restyle() }, browse: { [weak self] node in
+            guard let self, review != nil || reading.isEmpty else { return }
+            browse(node)
+        })
+    var visibleSearch: String? { search.visibleSearch }
 
     private func quietlySelect(_ row: Int) {
         selecting = true
@@ -909,43 +787,8 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         if !reading.isEmpty, let node = notification.userInfo?["NSObject"] as? FileNode {
             updateProgress(node)
         }
-        // AppKit's disclosure button can take a click without sending mouseDown to the outline.
-        // Expanding the path to a file from code must leave the editor's focus alone.
-        if !selecting, let event = NSApp.currentEvent, event.window === outline.window,
-           event.type == .leftMouseDown || event.type == .leftMouseUp {
-            let point = outline.convert(event.locationInWindow, from: nil)
-            let row = outline.row(at: point)
-            if row >= 0, outline.frameOfOutlineCell(atRow: row).contains(point) {
-                endSearch()
-                focus()
-            }
-        }
-        if !query.isEmpty { searchChanged(moving: false) }
-    }
-
-    /// Where `query` is in `name`: as one piece anywhere in it, or failing that letter by letter from the starts of
-    /// its words — "ctm" finds CopyTradingModule, "ab-c" ab-config. Case does not matter. Nil when it is not there.
-    static func match(_ name: String, _ query: String) -> [NSRange]? {
-        let n = name as NSString
-        let whole = n.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
-        if whole.location != NSNotFound { return [whole] }
-        let chars = Array(name.utf16), wanted = Array(query.lowercased().utf16)
-        func lower(_ c: UInt16) -> UInt16 { c >= 65 && c <= 90 ? c + 32 : c }
-        func letter(_ c: UInt16) -> Bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c > 127 }
-        func starts(_ i: Int) -> Bool {
-            if i == 0 { return true }
-            let c = chars[i], b = chars[i - 1]
-            if !letter(b) { return letter(c) || c == wanted.first }
-            return (c >= 65 && c <= 90 && !(b >= 65 && b <= 90)) || (c >= 48 && c <= 57 && !(b >= 48 && b <= 57))
-        }
-        var parts = [NSRange](), q = 0, last = -2
-        for i in chars.indices where q < wanted.count {
-            guard lower(chars[i]) == wanted[q], i == last + 1 || starts(i) || !letter(wanted[q]) else { continue }
-            if i == last + 1, var piece = parts.popLast() { piece.length += 1; parts.append(piece) } else { parts.append(NSRange(location: i, length: 1)) }
-            last = i
-            q += 1
-        }
-        return q == wanted.count ? parts : nil
+        if !selecting { outline.focusDisclosure() }
+        if search.visibleSearch != nil { search.update(moving: false) }
     }
 
     /// Debug: "down" / "up" press an arrow in the tree, "expand" / "collapse" are the menu's Expand All and Collapse All on the selected folder,
@@ -975,10 +818,10 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
             if outline.selectedRow >= 0, let cell = outline.view(atColumn: 0, row: outline.selectedRow, makeIfNecessary: false) as? FileCell,
                let button = cell.rootButton, !button.isHidden { button.performClick(nil) }
         case "focus": view.window?.makeFirstResponder(outline)   // the keyboard is in the tree, as after a click there
-        case "searchnext": searchStep(1)
-        case "searchprev": searchStep(-1)
-        case "searchopen": searchOpen()
-        case "searchend": endSearch()
+        case "searchnext": search.step(1)
+        case "searchprev": search.step(-1)
+        case "searchopen": search.open()
+        case "searchend": search.end()
         case "refresh": refresh()
         case "commandreturn": rootChosen()
         case "expand": expandAll(in: chosenFolder)
@@ -987,7 +830,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
             if step.hasPrefix("delayread:") {
                 nextReadDelay = Int(step.dropFirst(10)) ?? 0
             } else if step.hasPrefix("search:") {   // "search:ctm" types into the tree's speed search
-                typeSearch(String(step.dropFirst(7)))
+                search.type(String(step.dropFirst(7)))
             } else if let colon = step.firstIndex(of: ":"),
                       let offset = ["disclose": 0, "discloseLeft": -10, "discloseRight": 10][String(step[..<colon])],
                       let n = node(step[step.index(after: colon)...]), let window = outline.window {
@@ -1033,7 +876,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     private func activate(row: Int) {
         guard let node = outline.item(atRow: row) as? FileNode else { return }
         if node.isDirectory {
-            outline.isItemExpanded(node) ? outline.collapseItem(node) : outline.expandItem(node)
+            outline.toggleFolder(node)
         } else if let review {
             review.open(node, focus: true)
         } else if onOpen?(node.url) != true {
@@ -1049,7 +892,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
                 let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileCell
                 let progress = cell?.showsProgress == true ? "  [loading]" : ""
                 var shown = label($0)
-                for part in (found[ObjectIdentifier($0)] ?? []).reversed() {   // the parts the search found, in {braces}
+                for part in (search.found[ObjectIdentifier($0)] ?? []).reversed() {   // the parts the search found, in {braces}
                     let ns = shown as NSString
                     shown = ns.replacingCharacters(in: part, with: "{" + ns.substring(with: part) + "}")
                 }
@@ -1182,7 +1025,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
             self.selecting = false
             if node === self.root, self.changedOnly { self.expandAll(in: nil) }
             // The first letters can arrive while a newly opened folder is still being read.
-            if !self.query.isEmpty { self.searchChanged() }
+            if self.search.visibleSearch != nil { self.search.update() }
             else if node === self.root { self.restyle() }
         }
         let delay = nextReadDelay
@@ -1208,33 +1051,47 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
 
     /// A row carries the lines of the folders it is in, as IDEA draws them: one down from each folder's chevron.
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        let id = NSUserInterfaceItemIdentifier("row")
-        let view = outlineView.makeView(withIdentifier: id, owner: self) as? GuideRowView ?? GuideRowView()
-        view.identifier = id
-        let level = outlineView.level(forItem: item)
-        view.showsGuides = showsGuides
-        view.guides = (0..<max(level, 0)).map { outline.guideX($0) }
-        return view
+        outline.guideRow(for: item, owner: self)
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? FileNode else { return nil }
         let id = NSUserInterfaceItemIdentifier(node.isDirectory ? (review == nil ? "folderCell" : "revisionFolder") : "cell")
-        let cell = outlineView.makeView(withIdentifier: id, owner: self) as? FileCell ?? FileCell(identifier: id, rootTarget: node.isDirectory && review == nil ? self : nil)
+        let cell = outline.fileCell(id, owner: self, rootTarget: node.isDirectory && review == nil ? self : nil)
         configure(cell, for: node)
         return cell
     }
 
     private func configure(_ cell: FileCell, for node: FileNode) {
-        cell.configure(node, status, label(node), font: treeFont, revisionMark: review?.change(for: node)?.kind.first,
-                       reading: waits(node), found: found[ObjectIdentifier(node)] ?? [])
+        cell.configure(node, status, label(node), font: outline.treeFont, revisionMark: review?.change(for: node)?.kind.first,
+                       reading: waits(node), found: search.found[ObjectIdentifier(node)] ?? [])
+    }
+}
+
+extension TreeOutlineView {
+    func fileCell(_ id: NSUserInterfaceItemIdentifier, owner: AnyObject, rootTarget: FileTreeController? = nil) -> FileCell {
+        makeView(withIdentifier: id, owner: owner) as? FileCell ?? FileCell(identifier: id, rootTarget: rootTarget)
+    }
+
+    func guideRow(for item: Any, owner: AnyObject, neutral: Bool = false) -> NSTableRowView {
+        let id = NSUserInterfaceItemIdentifier("row")
+        let view = makeView(withIdentifier: id, owner: owner) as? GuideRowView ?? GuideRowView()
+        view.identifier = id
+        let level = self.level(forItem: item)
+        view.showsGuides = showsGuides
+        view.guides = (0..<max(level, 0)).map { guideX($0) }
+        view.neutral = neutral
+        return view
     }
 }
 
 /// A row that draws, under everything else in it, a hairline at each x it is given: the folders it is inside.
 private final class GuideRowView: NSTableRowView {
+    var neutral = false
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { neutral ? .normal : super.interiorBackgroundStyle }
     override var isSelected: Bool {
         didSet {
+            if neutral { needsDisplay = true }
             // Selection can arrive before AppKit has installed the column.
             for case let cell as FileCell in subviews { cell.showRootButton(isSelected) }
         }
@@ -1245,6 +1102,7 @@ private final class GuideRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
+        if neutral && isSelected { Popup.drawNeutralSelection(in: self) }
         guard showsGuides, !guides.isEmpty else { return }
         let hair = 1 / (window?.backingScaleFactor ?? 2)
         NSColor.labelColor.withAlphaComponent(0.14).setFill()
@@ -1253,7 +1111,7 @@ private final class GuideRowView: NSTableRowView {
 }
 
 enum GitColors {
-    private static func adaptive(_ light: Int, _ dark: Int) -> NSColor {
+    static func adaptive(_ light: Int, _ dark: Int) -> NSColor {
         NSColor(name: nil) { appearance in
             let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
@@ -1270,7 +1128,7 @@ extension NSColor {
 
 /// A row of the tree: icon and name, then the file's size and, in a gutter of its own so the sizes line up,
 /// its git mark — or a dot for a folder with changes inside.
-private final class FileCell: NSTableCellView {
+final class FileCell: NSTableCellView {
     private let icon = NSImageView()
     private let spinner: NSProgressIndicator = {
         let s = NSProgressIndicator()
@@ -1428,6 +1286,28 @@ private final class FileCell: NSTableCellView {
 
     override func viewDidChangeEffectiveAppearance() { paint() }
 
+    /// In-memory rows use the same icon, label, search highlights and trailing mark as files.
+    func configure(_ title: String, look: FileIcon.Look, font: NSFont, marker: String, found: [NSRange], accessory: NSButton?) {
+        name.font = font
+        shownName = title
+        self.found = found
+        iconImage = look.image
+        iconColor = look.tint
+        markColor = .secondaryLabelColor
+        mark.stringValue = marker
+        dot.isHidden = true
+        beforeMeta.constant = 0
+        beforeMark.constant = 0
+        markWidth.constant = accessory?.intrinsicContentSize.width ?? (marker.isEmpty ? 0 : 14)
+        if let accessory, accessory.superview !== self {
+            accessory.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(accessory)
+            NSLayoutConstraint.activate([accessory.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                         accessory.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        }
+        paint()
+    }
+
     /// Everything, every time: a recycled cell keeps whatever it showed last.
     func configure(_ node: FileNode, _ status: Git.Status?, _ label: String, font: NSFont, revisionMark: Character? = nil, reading: Bool = false, found: [NSRange] = []) {
         if name.font != font {
@@ -1487,7 +1367,8 @@ private final class FileCell: NSTableCellView {
 
     private func paint() {
         let row = superview as? NSTableRowView
-        let selected = backgroundStyle == .emphasized || (row?.isSelected == true && (row?.isEmphasized == true || FileCell.snapshotting))
+        let neutral = (row as? GuideRowView)?.neutral == true
+        let selected = !neutral && (backgroundStyle == .emphasized || (row?.isSelected == true && (row?.isEmphasized == true || FileCell.snapshotting)))
         rootButton?.contentTintColor = selected ? .white : .secondaryLabelColor
         showRootButton(row?.isSelected == true)
         let color = selected ? NSColor.white : nameColor
@@ -1514,7 +1395,6 @@ private final class FileCell: NSTableCellView {
     }
 }
 
-/// What the speed search has been typed, as IDEA shows it over its tree: a small framed box, red when nothing is found.
 /// The field a file is renamed in — the tree's row, a tab — takes only what macOS takes in a name, as Finder's
 /// does: no "/" (it divides a path), no ":" (Finder shows it as "/" and will not let one be typed), no control
 /// characters, at most 255 bytes of UTF-8. A key or a paste that would break that is refused with a beep.
@@ -1537,59 +1417,6 @@ final class FileNameFormatter: Formatter {
         NSSound.beep()
         return false
     }
-}
-
-private final class SearchPopup: NSView {
-    private let label = NSTextField(labelWithString: "")
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        shadow = NSShadow()
-        layer?.shadowOpacity = 0.18
-        layer?.shadowRadius = 4
-        layer?.shadowOffset = CGSize(width: 0, height: -1)
-        label.lineBreakMode = .byTruncatingHead   // (a narrow sidebar keeps the end, where the typing is)
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(equalToConstant: 24),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func show(_ query: String, missed: Bool) {
-        let text = NSMutableAttributedString()
-        if let glass = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: String(localized: .searchField))?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium)) {
-            let mark = NSTextAttachment()
-            mark.image = glass
-            mark.bounds = NSRect(x: 0, y: -1, width: glass.size.width, height: glass.size.height)
-            text.append(NSAttributedString(attachment: mark))
-            text.append(NSAttributedString(string: " "))
-        }
-        text.append(NSAttributedString(string: query, attributes: [.font: NSFont.systemFont(ofSize: 12),
-                                                                   .foregroundColor: missed ? NSColor.notFound : NSColor.labelColor]))
-        label.attributedStringValue = text
-        isHidden = false
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        NSColor.controlBackgroundColor.setFill()
-        box.fill()
-        NSColor.labelColor.withAlphaComponent(0.2).setStroke()
-        box.lineWidth = 1
-        box.stroke()
-    }
-
-    // A click on it is not a click on the folder's name under it.
-    override func mouseDown(with event: NSEvent) {}
 }
 
 /// A round button with a symbol in it, as the ones that head Safari's sidebar: a faint disc, darker under the pointer.

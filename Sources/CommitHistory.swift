@@ -228,8 +228,10 @@ final class CommitList: NSTableView {
     private func chooseScope() {
         scope.stringValue = sidebar.selection?.name ?? String(localized: .gitAllBranches)
         scope.toolTip = scope.stringValue
-        if body.bounds.width < 570 { sidebar.isHidden = true }
-        panel.makeFirstResponder(field)
+        if body.bounds.width < 570 {
+            sidebar.isHidden = true
+            panel.makeFirstResponder(field)
+        }
         search()
     }
 
@@ -424,7 +426,11 @@ final class CommitList: NSTableView {
 
     func numberOfRows(in tableView: NSTableView) -> Int { commits.count }
     func tableViewSelectionDidChange(_ notification: Notification) { updateSelection() }
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { Popup.Row() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = Popup.Row()
+        view.neutral = true
+        return view
+    }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = table.cell(), commit = commits[row]
         cell.code.stringValue = columns.contains(.hash) ? commit.short : ""

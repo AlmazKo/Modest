@@ -1745,22 +1745,18 @@ import AppKit
             status.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
         }
         if let branch = barBranch {
-            if let symbol = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: String(localized: .fileBranch))?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)) {
-                let tinted = NSImage(size: symbol.size, flipped: false) { rect in
-                    symbol.draw(in: rect)
-                    NSColor.secondaryLabelColor.set()
-                    rect.fill(using: .sourceAtop)
-                    return true
-                }
-                let attachment = NSTextAttachment()
-                attachment.image = tinted
-                attachment.bounds = NSRect(x: 0, y: -2, width: symbol.size.width, height: symbol.size.height)
-                status.append(NSAttributedString(attachment: attachment))
-                status.append(NSAttributedString(string: " " + branch, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
-            } else {
-                say(branch, .secondaryLabelColor)
+            let symbol = FileIcon.branch
+            let tinted = NSImage(size: symbol.size, flipped: false) { rect in
+                symbol.draw(in: rect)
+                NSColor.secondaryLabelColor.set()
+                rect.fill(using: .sourceIn)
+                return true
             }
+            let attachment = NSTextAttachment()
+            attachment.image = tinted
+            attachment.bounds = NSRect(x: 0, y: -3, width: symbol.size.width, height: symbol.size.height)
+            status.append(NSAttributedString(attachment: attachment))
+            status.append(NSAttributedString(string: " " + branch, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
         }
         if loading != nil { say(String(localized: .fileLoading), .secondaryLabelColor) }
         if let note = encodingNote { say(note, editor.readOnly ? .systemOrange : .secondaryLabelColor) }

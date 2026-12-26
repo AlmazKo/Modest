@@ -1,28 +1,39 @@
 import AppKit
 
-@MainActor final class HistorySidebar: NSView, NSTableViewDelegate, NSTableViewDataSource, NSSearchFieldDelegate {
-    private struct Item {
-        let title: String, key: String, depth: Int
-        var ref: Git.Reference?
-        var folded: Bool?
-        var section = false
+@MainActor final class HistorySidebar: NSView, NSOutlineViewDelegate, NSOutlineViewDataSource, NSSearchFieldDelegate {
+    private final class Item {
+        var title: String
+        let key: String
+        let ref: Git.Reference?
+        var children = [Item]()
+        init(_ title: String, _ key: String, ref: Git.Reference? = nil) {
+            self.title = title
+            self.key = key
+            self.ref = ref
+        }
     }
 
-    private final class Folder {
-        var branches = [Git.Reference]()
-        var children = [String: Folder]()
-    }
-
-    private let table = CommitList(), field = NSSearchField()
+    private let outline = TreeOutlineView(), scroll = NSScrollView(), field = NSSearchField()
     private let find = RoundButton(symbol: "magnifyingglass", label: String(localized: .gitRefSearch), flat: true)
     private let closeFind = RoundButton(symbol: "xmark", label: String(localized: .actionCancel), flat: true)
-    private lazy var scroll = table.scrollView(self)
-    private var refs = [Git.Reference](), items = [Item]()
-    private var closed = Set<String>(), searchClosed = Set<String>()
+    private var refs = [Git.Reference](), roots = [Item]()
+    private var closed = Set<String>(), rebuilding = false
     private var query: String { field.stringValue.trimmingCharacters(in: .whitespaces) }
     private var current = ""
     var grouped = true { didSet { rebuild() } }
-    var colors = [String: Int]() { didSet { table.refreshVisibleRows() } }
+    var colors = [String: Int]() { didSet { restyle() } }
+    private lazy var search = TreeSearch<Item>(outline, label: { $0.title }, restyle: { [weak self] in self?.restyle() },
+                                               browse: { [weak self] in self?.browse($0) })
+
+    private func restyle() {
+        needsLayout = true
+        outline.enumerateAvailableRowViews { [self] row, index in
+            if let item = outline.item(atRow: index) as? Item, let cell = row.view(atColumn: 0) as? FileCell {
+                configure(cell, item)
+            }
+        }
+    }
+
     private(set) var selection: Git.Reference?
     var onSelect: (() -> Void)?
 
@@ -30,11 +41,20 @@ import AppKit
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        table.allowsTypeSelect = false
-        table.target = self
-        table.action = #selector(choose)
-        table.onOpen = { [weak self] in self?.choose() }
-        table.onCancel = { [weak self] in self?.window?.cancelOperation(nil) }
+        outline.configureSidebar(in: scroll, owner: self)
+        outline.backgroundColor = .clear
+        outline.selectionHighlightStyle = .none
+        outline.target = self
+        outline.action = #selector(clicked)
+        outline.doubleAction = #selector(doubleClicked)
+        outline.onReturn = { [weak self] in self?.activate(self?.outline.selectedRow ?? -1) }
+        outline.onKey = { [weak self] event in
+            guard let self else { return false }
+            if search.handle(event) { return true }
+            if event.keyCode == 53 { window?.cancelOperation(nil); return true }
+            return false
+        }
+        outline.onLeave = { [weak self] in self?.search.end() }
         field.placeholderString = String(localized: .gitRefSearch)
         field.sendsSearchStringImmediately = true
         field.delegate = self
@@ -45,14 +65,24 @@ import AppKit
         closeFind.target = self
         closeFind.action = #selector(toggleFind)
         closeFind.isHidden = true
-        for v in [scroll, field, closeFind] { addSubview(v) }
+        for v in [scroll, field, closeFind, search.popup] { addSubview(v) }
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: Settings.changed, object: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func settingsChanged() {
+        outline.updateMetrics()
+        rebuild()
+    }
 
     override func layout() {
         super.layout()
         layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.035).cgColor
-        let y: CGFloat = field.isHidden ? 11 : 43
+        let y: CGFloat = field.isHidden && search.popup.isHidden ? 1 : 35
+        if !search.popup.isHidden {
+            let width = min(max(0, bounds.width - 24), search.popup.fittingSize.width)
+            search.popup.frame = NSRect(x: floor((bounds.width - width) / 2), y: 9, width: width, height: 24)
+        }
         scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - y - 5))
         field.frame = NSRect(x: 8, y: 9, width: max(0, bounds.width - 38), height: 26)
         closeFind.frame = NSRect(x: bounds.width - 28, y: 11, width: 22, height: 21)
@@ -74,80 +104,77 @@ import AppKit
         field.stringValue = ""
         needsLayout = true
         rebuild()
-        window?.makeFirstResponder(field.isHidden ? table : field)
+        window?.makeFirstResponder(field.isHidden ? outline : field)
     }
 
-    func controlTextDidChange(_ notification: Notification) {
-        searchClosed.removeAll()
-        rebuild()
-    }
+    func controlTextDidChange(_ notification: Notification) { rebuild() }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.cancelOperation(_:)) { toggleFind(); return true }
-        if selector == #selector(NSResponder.insertNewline(_:)), let ref = items.compactMap(\.ref).first {
-            select(ref)
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            for row in 0..<outline.numberOfRows {
+                if let ref = (outline.item(atRow: row) as? Item)?.ref { select(ref); break }
+            }
             return true
         }
         return false
     }
 
     private func rebuild() {
-        let text = query, folded = text.isEmpty ? closed : searchClosed
-        items = [Item(title: String(localized: .gitAllBranches), key: "all", depth: 0)]
-        func add(_ folder: Folder, title: String, key: String, depth: Int = 0, section: Bool = true) {
-            guard !folder.branches.isEmpty || !folder.children.isEmpty else { return }
-            items.append(Item(title: title, key: key, depth: depth, folded: folded.contains(key), section: section))
-            guard !folded.contains(key) else { return }
-            let level = section ? 0 : depth + 1
-            for ref in folder.branches {
-                var name = ref.name
-                if ref.kind == .remote { name = String(name.drop(while: { $0 != "/" }).dropFirst()) }
-                if grouped && ref.kind != .tag { name = name.split(separator: "/").last.map(String.init) ?? name }
-                items.append(Item(title: name, key: key + "/" + name, depth: level, ref: ref))
+        search.end()
+        rebuilding = true
+        defer { rebuilding = false }
+        let text = query
+        let local = Item(String(localized: .gitLocal), "local"), remote = Item("", "remote"), tags = Item(String(localized: .gitTags), "tags")
+        var folders = [String: Item]()
+        for ref in refs where text.isEmpty || TreeOutlineView.match(ref.name, text) != nil {
+            if ref.kind == .tag { tags.children.append(Item(ref.name, "tags/" + ref.name, ref: ref)); continue }
+            var parent = ref.kind == .remote ? remote : local
+            var parts = ref.name.split(separator: "/", maxSplits: grouped ? Int.max : (ref.kind == .remote ? 1 : 0))
+            guard let name = parts.popLast() else { continue }
+            for part in parts {
+                let key = parent.key + "/" + part
+                if let folder = folders[key] { parent = folder; continue }
+                let folder = Item(String(part), key)
+                folders[key] = folder
+                parent.children.append(folder)
+                parent = folder
             }
-            for name in folder.children.keys.sorted() {
-                if let child = folder.children[name] {
-                    add(child, title: name, key: key + "/" + name, depth: level, section: false)
+            parent.children.append(Item(String(name), parent.key + "/" + name, ref: ref))
+        }
+        let compact = Settings.treeCompactFolders
+        func arrange(_ parent: Item) {
+            parent.children.sort {
+                if $0.children.isEmpty != $1.children.isEmpty { return !$0.children.isEmpty }
+                return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+            for i in parent.children.indices where !parent.children[i].children.isEmpty {
+                var node = parent.children[i]
+                while compact, node.children.count == 1, let next = node.children.first, !next.children.isEmpty {
+                    next.title = node.title + "/" + next.title
+                    node = next
                 }
+                parent.children[i] = node
+                arrange(node)
             }
         }
-        let local = Folder(), remote = Folder(), tags = Folder()
-        for ref in refs where text.isEmpty || ref.name.localizedCaseInsensitiveContains(text) {
-            if ref.kind == .tag { tags.branches.append(ref); continue }
-            var node = ref.kind == .remote ? remote : local
-            let path = ref.name.split(separator: "/").dropLast()
-            for part in path.prefix(grouped ? path.count : (ref.kind == .remote ? 1 : 0)) {
-                let key = String(part)
-                if node.children[key] == nil { node.children[key] = Folder() }
-                node = node.children[key]!
+        arrange(local)
+        for folder in remote.children { arrange(folder) }
+        tags.children.reverse()
+        roots = [Item(String(localized: .gitAllBranches), "all")] + ([local] + remote.children + [tags]).filter { !$0.children.isEmpty }
+        outline.deselectAll(nil)
+        outline.reloadData()
+        func show(_ item: Item) {
+            if !item.children.isEmpty {
+                guard !text.isEmpty || !closed.contains(item.key) else { return }
+                outline.expandItem(item)
+                for child in item.children { show(child) }
+            } else if item.ref == selection {
+                let row = outline.row(forItem: item)
+                if row >= 0 { outline.selectRowIndexes([row], byExtendingSelection: false) }
             }
-            node.branches.append(ref)
         }
-        add(local, title: String(localized: .gitLocal), key: "local")
-        for (name, folder) in remote.children.sorted(by: { $0.key < $1.key }) {
-            add(folder, title: name, key: "remote/" + name)
-        }
-        tags.branches.reverse()
-        add(tags, title: String(localized: .gitTags), key: "tags")
-        table.reloadData()
-        table.deselectAll(nil)
-        if let index = items.firstIndex(where: { $0.folded == nil && $0.ref == selection }) {
-            table.selectRowIndexes([index], byExtendingSelection: false)
-        }
-    }
-
-    @objc private func choose() {
-        let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
-        guard items.indices.contains(row) else { return }
-        let item = items[row]
-        if let folded = item.folded {
-            if query.isEmpty {
-                if folded { closed.remove(item.key) } else { closed.insert(item.key) }
-            } else {
-                if folded { searchClosed.remove(item.key) } else { searchClosed.insert(item.key) }
-            }
-            rebuild()
-        } else { select(item.ref) }
+        for item in roots { show(item) }
     }
 
     func select(_ ref: Git.Reference?) {
@@ -157,60 +184,70 @@ import AppKit
             closed = closed.filter { !(prefix + ref.name).hasPrefix($0 + "/") }
         }
         if !field.isHidden { toggleFind() }
-        else if table.selectedRow < 0 || items[table.selectedRow].ref != ref { rebuild() }
-        if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
+        else { rebuild() }
+        if outline.selectedRow >= 0 { outline.scrollRowToVisible(outline.selectedRow) }
         onSelect?()
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { Popup.Row() }
-    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        let key = NSUserInterfaceItemIdentifier(row == 0 ? "allBranches" : "branch")
-        let cell = table.makeView(withIdentifier: key, owner: nil) as? NSTableCellView ?? NSTableCellView()
-        cell.identifier = key
-        let item = items[row]
-        let label = cell.textField ?? NSTextField(labelWithString: "")
-        if cell.textField == nil {
-            cell.addSubview(label)
-            cell.textField = label
-            label.autoresizingMask = [.width]
-            label.cell?.usesSingleLineMode = true
-            label.lineBreakMode = .byTruncatingMiddle
-        }
-        let line = NSMutableAttributedString()
-        func symbol(_ name: String, _ size: CGFloat, _ color: NSColor) {
-            guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: size, weight: .medium)) else { return }
-            let attachment = NSTextAttachment()
-            attachment.image = image
-            attachment.bounds = NSRect(x: 0, y: -2, width: size + 3, height: size + 3)
-            let run = NSMutableAttributedString(attachment: attachment)
-            run.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: run.length))
-            line.append(run)
-            line.append(NSAttributedString(string: " "))
-        }
-        if let folded = item.folded {
-            symbol(folded ? "chevron.right" : "chevron.down", 6, .secondaryLabelColor)
-            if !item.section { symbol("folder", 10, .secondaryLabelColor) }
-        } else if let ref = item.ref {
-            if ref.kind == .tag { symbol("tag", 10, .secondaryLabelColor) }
-            else { symbol("circle.fill", 6, colors[ref.id].map(HistoryGraph.color) ?? .tertiaryLabelColor) }
-        } else { symbol("point.3.connected.trianglepath.dotted", 11, .controlAccentColor) }
-        let font = NSFont.systemFont(ofSize: item.section ? 11 : 12, weight: item.section ? .semibold : .regular)
-        line.append(NSAttributedString(string: item.title, attributes: [.font: font, .foregroundColor: item.section ? NSColor.secondaryLabelColor : .labelColor]))
-        if let ref = item.ref, ref.kind == .local, ref.name == current {
-            line.append(NSAttributedString(string: "  ✓", attributes: [.foregroundColor: NSColor.controlAccentColor, .font: font]))
-        }
-        label.attributedStringValue = line
-        let x = min(16 + CGFloat(item.depth) * 13, table.bounds.width * 0.48)
-        cell.frame.size = NSSize(width: table.bounds.width, height: table.rowHeight)
-        if row == 0 {
-            if find.superview !== cell { cell.addSubview(find) }
-            find.frame = NSRect(x: cell.bounds.width - 35, y: 3, width: 23, height: 21)
-            find.autoresizingMask = [.minXMargin]
-        }
-        label.frame = NSRect(x: x, y: 5, width: max(0, table.bounds.width - x - (row == 0 ? 34 : 12)), height: 17)
-        cell.toolTip = item.ref?.name ?? item.title
+    @objc private func clicked() {
+        if let item = outline.item(atRow: outline.clickedRow) as? Item { browse(item) }
+    }
+    @objc private func doubleClicked() { activate(outline.clickedRow) }
+    private func activate(_ row: Int) {
+        guard let item = outline.item(atRow: row) as? Item else { return }
+        if !item.children.isEmpty { outline.toggleFolder(item) }
+        else { browse(item) }
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard !rebuilding, !search.selecting, field.isHidden, let item = outline.item(atRow: outline.selectedRow) as? Item else { return }
+        browse(item)
+    }
+
+    private func browse(_ item: Item) {
+        guard item.children.isEmpty else { return }
+        guard field.isHidden else { select(item.ref); return }
+        guard item.ref != selection else { return }
+        selection = item.ref
+        onSelect?()
+    }
+
+    func outlineViewItemDidExpand(_ notification: Notification) { expansionChanged(notification, open: true) }
+    func outlineViewItemDidCollapse(_ notification: Notification) { expansionChanged(notification, open: false) }
+    private func expansionChanged(_ notification: Notification, open: Bool) {
+        guard !rebuilding, let item = notification.userInfo?["NSObject"] as? Item else { return }
+        outline.focusDisclosure()
+        if search.visibleSearch != nil { search.update(moving: false) }
+        guard query.isEmpty else { return }
+        if open { closed.remove(item.key) } else { closed.insert(item.key) }
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { ((item as? Item)?.children ?? roots).count }
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { ((item as? Item)?.children ?? roots)[index] }
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? Item)?.children.isEmpty == false }
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        outline.guideRow(for: item, owner: self, neutral: true)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
+        guard let item = item as? Item else { return nil }
+        let cell = outline.fileCell(NSUserInterfaceItemIdentifier(item.key == "all" ? "allBranches" : "branch"), owner: self)
+        configure(cell, item)
         return cell
+    }
+
+    private func configure(_ cell: FileCell, _ item: Item) {
+        let look: FileIcon.Look
+        if !item.children.isEmpty { look = .init(image: FileIcon.folder, tint: FileIcon.folderTint) }
+        else if item.ref?.kind == .tag, let tag = NSImage(systemSymbolName: "tag", accessibilityDescription: nil) {
+            look = .init(image: tag, tint: HistoryGraph.tagColor)
+        } else {
+            let color = item.ref.flatMap { colors[$0.id] }.map(HistoryGraph.color)
+            look = .init(image: FileIcon.branch, tint: color ?? .secondaryLabelColor)
+        }
+        let checked = item.ref?.kind == .local && item.ref?.name == current
+        let found = search.found[ObjectIdentifier(item)] ?? (query.isEmpty ? [] : TreeOutlineView.match(item.title, query) ?? [])
+        cell.configure(item.title, look: look, font: outline.treeFont, marker: checked ? "✓" : "", found: found, accessory: item.key == "all" ? find : nil)
+        cell.toolTip = item.ref?.name
     }
 }

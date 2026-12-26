@@ -48,22 +48,67 @@ final class CommitHistoryTests: XCTestCase {
         let remote = Git.Reference(kind: .remote, name: "origin/feature/editor/theme", id: "b")
         let tag = Git.Reference(kind: .tag, name: "v1.0", id: "c")
         let sidebar = HistorySidebar(frame: NSRect(x: 0, y: 0, width: 180, height: 420))
-        sidebar.install([local, remote, tag], current: local.name)
+        let index = Git.Reference(kind: .local, name: "feature/index", id: "d")
+        sidebar.install([index, local, remote, tag], current: local.name)
         let scroll = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? NSScrollView }.first)
-        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
-        XCTAssertEqual(table.numberOfRows, 8)
-        table.selectRowIndexes([2], byExtendingSelection: false)
-        table.sendAction(table.action, to: table.target)
-        XCTAssertEqual(table.numberOfRows, 6)
+        let tree = try XCTUnwrap(scroll.documentView as? TreeOutlineView)
+        XCTAssertEqual(tree.numberOfRows, 9)
+        XCTAssertEqual(tree.level(forRow: 4), 3)
+        XCTAssertEqual(tree.indentationPerLevel, TreeIcon.indent)
+        XCTAssertEqual(tree.rowHeight, ceil(Settings.treeSize * 1.2) + CGFloat(Settings.treeSpacing))
+        let feature = try XCTUnwrap(tree.item(atRow: 2))
+        tree.selectRowIndexes([2], byExtendingSelection: false)
+        tree.onReturn?()
+        XCTAssertFalse(tree.isItemExpanded(feature))
+        XCTAssertEqual(tree.numberOfRows, 6)
+        XCTAssertNil(sidebar.selection)
+        tree.onReturn?()
+        XCTAssertTrue(tree.isItemExpanded(feature))
+        var changes = 0
+        sidebar.onSelect = { changes += 1 }
+        tree.selectRowIndexes([4], byExtendingSelection: false)
+        XCTAssertEqual(sidebar.selection, local)
+        XCTAssertEqual(changes, 1)
         sidebar.select(remote)
         XCTAssertEqual(sidebar.selection, remote)
-        XCTAssertGreaterThan(table.selectedRow, 0)
+        XCTAssertGreaterThan(tree.selectedRow, 0)
         sidebar.grouped = false
-        XCTAssertEqual(table.numberOfRows, 7)
+        XCTAssertEqual(tree.numberOfRows, 8)
+        XCTAssertEqual(tree.selectedRow, 5)
+        XCTAssertEqual(changes, 2)
         let search = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? NSSearchField }.first)
         search.stringValue = "origin/feature"
         sidebar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
-        XCTAssertEqual(table.numberOfRows, 3)
-        XCTAssertEqual(table.selectedRow, 2)
+        XCTAssertEqual(tree.numberOfRows, 3)
+        XCTAssertEqual(tree.selectedRow, 2)
+        search.stringValue = ""
+        sidebar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        XCTAssertEqual(tree.selectedRow, 5)
+        tree.selectRowIndexes([0], byExtendingSelection: false)
+        XCTAssertNil(sidebar.selection)
+        XCTAssertEqual(changes, 3)
+    }
+
+    @MainActor func testBranchSpeedSearchUsesVisibleTreeRows() throws {
+        let local = Git.Reference(kind: .local, name: "feature/editor/theme", id: "a")
+        let remote = Git.Reference(kind: .remote, name: "origin/feature/editor/theme", id: "b")
+        let sidebar = HistorySidebar(frame: NSRect(x: 0, y: 0, width: 180, height: 420))
+        sidebar.install([local, remote], current: local.name)
+        let scroll = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? NSScrollView }.first)
+        let tree = try XCTUnwrap(scroll.documentView as? TreeOutlineView)
+        let popup = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? SearchPopup }.first)
+        func press(_ text: String, _ key: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                       windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                                       isARepeat: false, keyCode: key))
+            tree.keyDown(with: event)
+        }
+        try press("t", 17)
+        try press("h", 4)
+        XCTAssertEqual(sidebar.selection, local)
+        XCTAssertFalse(popup.isHidden)
+        try press("\u{1B}", 53)
+        XCTAssertTrue(popup.isHidden)
+        XCTAssertEqual(sidebar.selection, local)
     }
 }

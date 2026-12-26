@@ -43,22 +43,71 @@ struct HistoryGraph {
         rows.append(Row(lane: lane, through: through, incoming: incoming, outgoing: outgoing, merge: commit.parents.count > 1))
     }
 
-    static func color(_ lane: Int) -> NSColor {
-        [.systemBlue, .systemPurple, .systemTeal, .systemOrange, .systemPink, .systemGreen][lane % 6]
+    static let tagColor = GitColors.adaptive(0x99652E, 0xE2B17B)
+    private static let palette = [
+        GitColors.adaptive(0x5076A2, 0x8CB5E3), GitColors.adaptive(0x8B639B, 0xC5A0DA),
+        GitColors.adaptive(0x378077, 0x7AC7B8), tagColor,
+        GitColors.adaptive(0xA2566B, 0xE095A5), GitColors.adaptive(0x627E41, 0xABCA82)
+    ]
+
+    static func color(_ lane: Int) -> NSColor { palette[lane % palette.count] }
+}
+
+private final class RefBadge: NSView {
+    private let icon = NSImageView(), title = NSTextField(labelWithString: "")
+    private var color = NSColor.labelColor
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        title.font = .systemFont(ofSize: 10.5, weight: .medium)
+        title.lineBreakMode = .byTruncatingMiddle
+        title.cell?.usesSingleLineMode = true
+        addSubview(icon)
+        addSubview(title)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ refs: [Git.Reference], lane: Int) {
+        guard let ref = refs.first else { title.stringValue = ""; return }
+        color = ref.kind == .tag ? HistoryGraph.tagColor : HistoryGraph.color(lane)
+        let ink = NSColor(name: nil) { [color] appearance in
+            color.blended(withFraction: 0.24, of: .labelColor) ?? color
+        }
+        icon.contentTintColor = ink
+        icon.image = ref.kind == .local ? FileIcon.branch : NSImage(systemSymbolName: ref.kind == .tag ? "tag" : "cloud", accessibilityDescription: nil)
+        title.textColor = ink
+        title.stringValue = String(ref.name.split(separator: "/").last ?? "") + (refs.count > 1 ? " +\(refs.count - 1)" : "")
+        needsDisplay = true
+        needsLayout = true
+    }
+
+    var preferredWidth: CGFloat { title.stringValue.isEmpty ? 0 : ceil(title.intrinsicContentSize.width) + 25 }
+
+    override func layout() {
+        super.layout()
+        icon.frame = NSRect(x: 5, y: bounds.midY - 5.5, width: 11, height: 11)
+        let h = title.intrinsicContentSize.height
+        title.frame = NSRect(x: 17, y: bounds.midY - h / 2, width: max(0, bounds.width - 21), height: h)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        color.withAlphaComponent(0.13).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
     }
 }
 
 final class CommitCell: NSTableCellView {
     let code = NSTextField(labelWithString: ""), name = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: ""), side = NSTextField(labelWithString: "")
-    private let badge = NSTextField(labelWithString: "")
+    private let badge = RefBadge()
     private var graph: HistoryGraph.Row?
     private var isHead = false
     private var laneCount = 0
 
     init() {
         super.init(frame: .zero)
-        for label in [code, name, detail, side, badge] {
+        for label in [code, name, detail, side] {
             label.cell?.usesSingleLineMode = true
             label.lineBreakMode = .byTruncatingTail
             label.textColor = .secondaryLabelColor
@@ -70,11 +119,7 @@ final class CommitCell: NSTableCellView {
         name.font = .systemFont(ofSize: 12.5)
         side.alignment = .right
         side.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        badge.font = .systemFont(ofSize: 10.5, weight: .medium)
-        badge.alignment = .center
-        badge.lineBreakMode = .byTruncatingMiddle
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = 4
+        addSubview(badge)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -82,26 +127,7 @@ final class CommitCell: NSTableCellView {
         graph = lanes > 0 ? row : nil
         laneCount = lanes
         isHead = head
-        badge.stringValue = ""
-        if let ref = refs.first {
-            let tag = ref.kind == .tag
-            let color = tag ? NSColor.systemOrange : HistoryGraph.color(row.lane)
-            badge.textColor = color.blended(withFraction: 0.24, of: .labelColor)
-            badge.layer?.backgroundColor = color.withAlphaComponent(0.13).cgColor
-            let title = String(ref.name.split(separator: "/").last ?? "")
-            let text = NSMutableAttributedString()
-            let symbol = tag ? "tag" : ref.kind == .remote ? "cloud" : "arrow.triangle.branch"
-            if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-                let icon = NSTextAttachment()
-                icon.image = image
-                icon.bounds = NSRect(x: 0, y: -2, width: 11, height: 11)
-                text.append(NSAttributedString(attachment: icon))
-                text.append(NSAttributedString(string: " "))
-            }
-            text.append(NSAttributedString(string: title + (refs.count > 1 ? " +\(refs.count - 1)" : "")))
-            text.addAttributes([.font: badge.font!, .foregroundColor: badge.textColor!], range: NSRange(location: 0, length: text.length))
-            badge.attributedStringValue = text
-        }
+        badge.configure(refs, lane: row.lane)
         needsLayout = true
         needsDisplay = true
     }
@@ -119,8 +145,9 @@ final class CommitCell: NSTableCellView {
         side.frame = NSRect(x: w - end - 16, y: y, width: end, height: 16)
         detail.frame = NSRect(x: side.frame.minX - author - 8, y: y, width: author, height: 15)
         let available = max(0, detail.frame.minX - 6 - x - hash)
-        let badgeWidth = badge.stringValue.isEmpty || available < 125 ? 0 : min(ceil(badge.intrinsicContentSize.width) + 12, available * 0.38)
-        badge.frame = NSRect(x: x + hash, y: y, width: badgeWidth, height: 16)
+        let badgeWidth = available < 125 ? 0 : min(badge.preferredWidth, floor(available * 0.38))
+        badge.isHidden = badgeWidth == 0
+        badge.frame = NSRect(x: x + hash, y: bounds.midY - 8.5, width: badgeWidth, height: 17)
         let inset = badgeWidth > 0 ? badgeWidth + 6 : 0
         name.frame = NSRect(x: x + hash + inset, y: y - 1, width: max(0, available - inset), height: 17)
     }

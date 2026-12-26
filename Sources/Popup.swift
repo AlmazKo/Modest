@@ -12,10 +12,17 @@ import AppKit
     /// The editor's ground in the theme chosen, for the appearance the view is in.
     static func page(for view: NSView) -> NSColor { NSColor(packed: Theme.named(Settings.themeFamily, dark: isDark(view)).bg) }
 
+    static func drawNeutralSelection(in view: NSTableRowView) {
+        NSColor.labelColor.withAlphaComponent(isDark(view) ? 0.14 : 0.095).setFill()
+        NSBezierPath(roundedRect: view.bounds.insetBy(dx: 8, dy: 1), xRadius: 6, yRadius: 6).fill()
+    }
+
     /// The chosen row as IDEA marks it: light blue, rounded, inset from the sides, the text on it as it was.
     final class Row: NSTableRowView {
+        var neutral = false
         override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
         override func drawSelection(in dirtyRect: NSRect) {
+            if neutral { Popup.drawNeutralSelection(in: self); return }
             (Popup.isDark(self) ? NSColor(srgbRed: 0.20, green: 0.27, blue: 0.42, alpha: 1) : NSColor(srgbRed: 0.84, green: 0.89, blue: 1, alpha: 1)).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 6, yRadius: 6).fill()
         }

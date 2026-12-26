@@ -292,6 +292,27 @@ enum FileIcon {
     }
 
     /// A folder: its outline — the tab at the top left, the body under it — and a breath of its colour inside.
+    static let branch: NSImage = {
+        let icon = NSImage(size: NSSize(width: 12, height: 14), flipped: true) { _ in
+            let path = NSBezierPath()
+            path.lineWidth = 1.3
+            path.appendOval(in: NSRect(x: 0.75, y: 0.75, width: 4, height: 4))
+            path.appendOval(in: NSRect(x: 6.75, y: 2.75, width: 4, height: 4))
+            path.move(to: NSPoint(x: 2.75, y: 4.75))
+            path.line(to: NSPoint(x: 2.75, y: 13))
+            path.move(to: NSPoint(x: 2.75, y: 9.75))
+            path.line(to: NSPoint(x: 6.75, y: 9.75))
+            path.curve(to: NSPoint(x: 8.75, y: 7.75), controlPoint1: NSPoint(x: 7.85, y: 9.75), controlPoint2: NSPoint(x: 8.75, y: 8.85))
+            path.line(to: NSPoint(x: 8.75, y: 6.75))
+            path.lineCapStyle = .round
+            NSColor.black.setStroke()
+            path.stroke()
+            return true
+        }
+        icon.isTemplate = true
+        return icon
+    }()
+
     static let folder = template("folder") {
         let outline = rounded([(1.6, 13.2, 1.7), (6, 13.2, 0.9), (7.7, 11.3, 0.7), (14.4, 11.3, 1.7), (14.4, 3, 1.7), (1.6, 3, 1.7)])
         NSColor.black.withAlphaComponent(0.13).setFill()
