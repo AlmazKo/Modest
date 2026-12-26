@@ -23,6 +23,7 @@ extension Git {
         let before, after: Version
         let commit: Commit, path: String, previous: String?, kind: String
         let added: Int?, deleted: Int?
+        var unified: Data?
         var binary: Bool { added == nil || deleted == nil }
     }
 
@@ -35,6 +36,7 @@ extension Git {
         var last: Change { parts[parts.count - 1] }
         var commit: Commit { last.commit }
         var size: Int64?
+        var beforeBytes: Data?, afterBytes: Data?
         var reference: String { parts.count == 1 ? commit.short : first.commit.short + "…" + commit.short }
 
         init?(_ changes: [Change]) {
@@ -65,6 +67,16 @@ extension Git {
             groups[change.path, default: []].append(change)
         }
         var result = groups.values.compactMap(ReviewFile.init)
+        // The same blobs give us file sizes and both syntax sources. Keep them only for this review.
+        if let blobs = reviewBlobs(result, root: root) {
+            for i in result.indices {
+                let old = blobs[result[i].first.before.id], new = blobs[result[i].last.after.id]
+                result[i].size = (new ?? old).map { Int64($0.count) }
+                result[i].beforeBytes = old
+                result[i].afterBytes = new
+            }
+            return result
+        }
         // A deleted file's size belongs to the parent. Never stat a path in the working tree.
         let batches = Dictionary(grouping: result.indices) { i in
             result[i].kind == "D" ? result[i].first.commit.parent : result[i].commit.id
@@ -85,6 +97,29 @@ extension Git {
             }
         }
         return result
+    }
+
+    private static func reviewBlobs(_ files: [ReviewFile], root: URL) -> [String: Data]? {
+        guard files.count <= 128, files.allSatisfy({ $0.first.unified != nil && !$0.first.binary }) else { return nil }
+        let versions = files.flatMap { [$0.first.before, $0.last.after] }.filter { !$0.absent }
+        guard !versions.isEmpty, !versions.contains(where: { $0.mode == "160000" }) else { return nil }
+        let ids = Array(Set(versions.map(\.id)))
+        let limit = 4 << 20
+        guard let data = run(["cat-file", "--batch"], in: root, limit: limit, revisions: ids),
+              data.count <= limit else { return nil }
+        var blobs = [String: Data](), start = 0
+        for id in ids {
+            guard let end = data[start...].firstIndex(of: 10) else { return nil }
+            let header = String(decoding: data[start..<end], as: UTF8.self).split(separator: " ")
+            guard header.count == 3, header[0] == id, header[1] == "blob",
+                  let count = Int(header[2]), count >= 0, count < data.count - end - 1 else { return nil }
+            // --batch separates blobs by a newline. Only the byte count delimits the contents.
+            let next = end + 1 + count
+            guard data[next] == 10 else { return nil }
+            blobs[id] = data.subdata(in: end + 1..<next)
+            start = next + 1
+        }
+        return blobs
     }
 
     struct CommitDetails: Sendable {
@@ -134,8 +169,27 @@ extension Git {
     }
 
     /// Raw and numstat describe the same paths in the same order. Only the raw list has the change type.
-    static func changes(_ commit: Commit, root: URL) -> [Change]? {
-        guard let data = run(commit.comparison(from: commit.parent) + ["--raw", "--no-abbrev", "--numstat", "-z", "--"], in: root) else { return nil }
+    static func changes(_ commit: Commit, root: URL, includePatches: Bool) -> [Change]? {
+        let args = commit.comparison(from: commit.parent) + ["--raw", "--no-abbrev", "--numstat", "-z"]
+        var patches = [Data]()
+        let data: Data
+        // With -z, Git separates the metadata and the ordered patches by a second NUL.
+        // Fall back to the path list alone for large commits and combined reviews.
+        let limit = 2 << 20
+        if includePatches, let all = run(args + ["-p", "--unified=3", "--"], in: root, limit: limit),
+           all.count <= limit, let separator = all.range(of: Data([0, 0])) {
+            data = all.prefix(upTo: separator.lowerBound)
+            let marker = Data("\ndiff --git ".utf8)
+            var start = separator.upperBound
+            while start < all.count {
+                let end = all.range(of: marker, in: start..<all.count).map { $0.lowerBound + 1 } ?? all.count
+                patches.append(all.subdata(in: start..<end))
+                start = end
+            }
+        } else {
+            guard let metadata = run(args + ["--"], in: root) else { return nil }
+            data = metadata
+        }
         var fields = data.split(separator: 0)[...]
         func next() -> String? { fields.popFirst().map { String(decoding: $0, as: UTF8.self) } }
         var paths = [(String, String?, String, Version, Version)]()
@@ -154,20 +208,21 @@ extension Git {
             let counts = stat.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
             guard counts.count == 3 else { return nil }
             if counts[2].isEmpty { fields = fields.dropFirst(2) }   // old and new names in a rename
+            let unified = patches.count == paths.count ? patches[result.count] : nil
             result.append(Change(before: before, after: after, commit: commit, path: path,
-                                 previous: old, kind: kind, added: Int(counts[0]), deleted: Int(counts[1])))
+                                 previous: old, kind: kind, added: Int(counts[0]), deleted: Int(counts[1]), unified: unified))
         }
         return result
     }
 
     private static let patchLimit = 8 * 1024 * 1024
 
-    static func patch(_ file: ReviewFile, root: URL) -> CommitDiff {
+    static func patch(_ file: ReviewFile, root: URL, request: Request) -> CommitDiff {
         if file.first.binary || file.last.binary { return CommitDiff(note: String(localized: .gitBinaryFile)) }
         let data: Data?
         var replayed: (before: Data, after: Data)?
         if file.connected {
-            data = patchData(file, root: root)
+            data = patchData(file, root: root, request: request)
         } else if let combined = replay(file, root: root) {
             data = combined.patch
             replayed = (combined.before, combined.after)
@@ -184,31 +239,33 @@ extension Git {
         var result = CommitDiff(lines: decoded.buffer.lines)
         result.prepareSyntax(path: file.path, previous: file.previous) { old in
             if let replayed { return old ? replayed.before : replayed.after }
+            if let bytes = old ? file.beforeBytes : file.afterBytes { return bytes }
             let version = old ? file.first.before : file.last.after
             guard !version.absent, version.mode != "160000" else { return nil }
-            return run(["cat-file", "blob", version.id], in: root, limit: DocumentFile.stagedSize)
+            return run(["cat-file", "blob", version.id], in: root, limit: DocumentFile.stagedSize, request: request)
         }
         return result
     }
 
-    private static func patchData(_ file: ReviewFile, root: URL) -> Data? {
+    private static func patchData(_ file: ReviewFile, root: URL, request: Request? = nil) -> Data? {
+        if file.parts.count == 1, let unified = file.first.unified { return unified }
         // Restrict a rename followed by edits to its two blobs. The old name can already
         // belong to a different file and a large rewrite can defeat Git's rename detection.
         let old = file.first.before, new = file.last.after
         if file.parts.count > 1, file.previous != nil, old.id != new.id, old.mode == new.mode,
            old.mode != "160000" {
             return run(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3", old.id, new.id, "--"],
-                       in: root, limit: patchLimit)
+                       in: root, limit: patchLimit, request: request)
         }
         var base = file.first.commit.parent
         if base == nil, file.parts.count > 1 {
             // --root only works for a single root commit. Compute the empty tree ID without writing it.
-            guard let id = run(["hash-object", "-t", "tree", "--stdin"], in: root) else { return nil }
+            guard let id = run(["hash-object", "-t", "tree", "--stdin"], in: root, request: request) else { return nil }
             base = String(decoding: id, as: UTF8.self).trimmingCharacters(in: .newlines)
         }
         let paths = [file.previous, file.path].compactMap { $0 }
         let args = ["--literal-pathspecs"] + file.commit.comparison(from: base) + ["-p", "--unified=3", "--"] + paths
-        return run(args, in: root, limit: patchLimit)
+        return run(args, in: root, limit: patchLimit, request: request)
     }
 
     /// Only needed when an unselected commit also touched this path. Replay each selected delta

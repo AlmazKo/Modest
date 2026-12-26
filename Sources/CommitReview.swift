@@ -84,6 +84,8 @@ private struct CommitTree: Sendable {
     private let readOnly = NSTextField(labelWithString: String(localized: .gitReadOnly))
     private let back = NSButton(), next = NSButton()
     private var files = [Git.ReviewFile]()
+    private let patchQueue = DispatchQueue(label: "modest.review", qos: .userInitiated)
+    private var pendingPatch: Git.Request?
     private var ticket = 0
     var onDone: (() -> Void)?
     var onSelect: (() -> Void)?
@@ -188,7 +190,15 @@ private struct CommitTree: Sendable {
         stats.setContentHuggingPriority(.required, for: .horizontal)
         stats.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         describe(commits[0])
-        diff.showPatch(CommitDiff(note: String(localized: .gitLoading)))
+        showLoadingIfSlow()
+    }
+
+    private func showLoadingIfSlow() {
+        let current = ticket
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, ticket == current, !loaded else { return }
+            diff.showPatch(CommitDiff(note: String(localized: .gitLoading)))
+        }
     }
 
     private func prepareArrow(_ button: NSButton, symbol: String, label: String, action: Selector, width: CGFloat) {
@@ -402,11 +412,11 @@ private struct CommitTree: Sendable {
                 }
             }
         }
-        Git.queue.async { [weak self, root, commits] in
+        patchQueue.async { [weak self, root, commits] in
             var changes = [Git.Change]()
             for commit in commits {
                 guard self != nil else { return }
-                guard let entries = Git.changes(commit, root: root) else {
+                guard let entries = Git.changes(commit, root: root, includePatches: commits.count == 1) else {
                     DispatchQueue.main.async { [weak self] in self?.empty(String(localized: .gitChangesFailed)) }
                     return
                 }
@@ -448,7 +458,10 @@ private struct CommitTree: Sendable {
         select(0, reveal: body.window != nil)
     }
 
-    private func empty(_ message: String) { diff.showPatch(CommitDiff(note: message)) }
+    private func empty(_ message: String) {
+        ticket += 1
+        diff.showPatch(CommitDiff(note: message))
+    }
 
     @objc private func finish() { onDone?() }
     @objc private func previous() { select(selected == 0 ? files.count - 1 : selected - 1) }
@@ -491,6 +504,7 @@ private struct CommitTree: Sendable {
             onSelect?()
         } else { onTabsChanged?() }
         guard changed else { return }
+        Trace.mark("patch select \(row)")
         loaded = false
         clearSplit()
         clearImage()
@@ -504,30 +518,37 @@ private struct CommitTree: Sendable {
         progress.setAccessibilityLabel(String(localized: .gitFilePosition(row + 1, files.count)))
         ticket += 1
         let current = ticket
-        diff.showPatch(CommitDiff(note: String(localized: .gitLoading)))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
-            guard let self, ticket == current else { return }
-            let density = Double(body.window?.backingScaleFactor ?? Boot.scale)
-            Git.queue.async { [weak self, root, sideBySide] in
-                let pair = ImageComparison.read(file, root: root, density: density)
-                let patch = Git.patch(file, root: root)
-                let panes = sideBySide && pair == nil && !patch.rows.isEmpty ? CommitDiff.Split(patch) : nil
-                var added = 0, deleted = 0
-                if file.parts.count > 1 {
-                    for row in patch.rows {
-                        if row.kind == 43 { added += 1 }
-                        if row.kind == 45 { deleted += 1 }
-                    }
+        pendingPatch?.cancel()
+        showLoadingIfSlow()
+        let density = Double(body.window?.backingScaleFactor ?? Boot.scale)
+        let request = Git.Request()
+        pendingPatch = request
+        patchQueue.async { [weak self, root, sideBySide] in
+            guard self != nil, !request.isCancelled else { return }
+            Trace.mark("patch start \(row)")
+            let pair = ImageComparison.read(file, root: root, density: density)
+            guard !request.isCancelled else { return }
+            let patch = Git.patch(file, root: root, request: request)
+            guard !request.isCancelled else { return }
+            Trace.mark("patch ready \(row)")
+            let panes = sideBySide && pair == nil && !patch.rows.isEmpty ? CommitDiff.Split(patch) : nil
+            var added = 0, deleted = 0
+            if file.parts.count > 1 {
+                for row in patch.rows {
+                    if row.kind == 43 { added += 1 }
+                    if row.kind == 45 { deleted += 1 }
                 }
-                DispatchQueue.main.async { [weak self, added, deleted] in
-                    guard let self, ticket == current else { return }
-                    if file.parts.count > 1, !patch.rows.isEmpty { stats.attributedStringValue = totals(added, deleted) }
-                    diff.showPatch(patch)
-                    if let p = places[row] { diff.restore(line: p.line, column: p.column, top: p.top) }
-                    if let pair { installImage(pair, source: !file.first.binary && !file.last.binary) }
-                    loaded = true
-                    if let panes, canSplit { installSplit(panes) }
-                }
+            }
+            DispatchQueue.main.async { [weak self, added, deleted] in
+                guard let self, ticket == current else { return }
+                if file.parts.count > 1, !patch.rows.isEmpty { stats.attributedStringValue = totals(added, deleted) }
+                diff.showPatch(patch)
+                if let p = places[row] { diff.restore(line: p.line, column: p.column, top: p.top) }
+                if let pair { installImage(pair, source: !file.first.binary && !file.last.binary) }
+                loaded = true
+                if let panes, canSplit { installSplit(panes) }
+                pendingPatch = nil
+                Trace.mark("patch shown \(row)")
             }
         }
     }

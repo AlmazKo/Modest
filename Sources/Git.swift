@@ -95,8 +95,10 @@ enum Git {
     final class Request: Sendable {
         private let state = Mutex<(cancelled: Bool, process: Process?)>((false, nil))
 
+        var isCancelled: Bool { state.withLock { $0.cancelled } }
+
         func start(_ process: Process) throws {
-            if state.withLock({ $0.cancelled }) { throw CancellationError() }
+            if isCancelled { throw CancellationError() }
             try process.run()
             let cancelled = state.withLock {
                 $0.process = process
@@ -132,6 +134,9 @@ enum Git {
         let input = revisions.isEmpty ? nil : Pipe()
         if let input { process.standardInput = input }
         else { process.standardInput = FileHandle.nullDevice }
+        // waitUntilExit polls the run loop after EOF, adding a delay to short Git commands.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do {
             if let request { try request.start(process) }
             else { try process.run() }
@@ -154,16 +159,16 @@ enum Git {
                 if data.count > maximum {
                     try? stream.close()
                     if process.isRunning { process.terminate() }
-                    process.waitUntilExit()
+                    exited.wait()
                     return limit == nil ? nil : data
                 }
             }
         } catch {
             try? stream.close()
-            process.waitUntilExit()
+            exited.wait()
             return nil
         }
-        process.waitUntilExit()
+        exited.wait()
         return process.terminationStatus == 0 || (allowDifferences && process.terminationStatus == 1) ? data : nil
     }
 

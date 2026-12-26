@@ -1621,6 +1621,38 @@ class TreeHeadTests(AppTestCase):
         self.assertEqual(self.git("status", "--porcelain"), status)
         self.assertEqual(path.read_text(), "uncommitted\n")
 
+    def test_review_switches_files_without_reloading_git_objects(self):
+        self.git("init", "-q", "-b", "fixture")
+        original = self.fixture("old name.swift", "let value = 0\n")
+        deleted = self.fixture("b.swift", "let deleted = true\n")
+        self.commit("First files")
+        original.rename(self.folder / "a.swift")
+        deleted.unlink()
+        self.fixture("c.swift", "diff --git a/example b/example\nlet value = 3")
+        commit = self.commit("Rename, delete and add")
+        self.fixture("c.swift", "local edit\n")
+        steps = (f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch,"
+                 "review:2,wait:patch,review:3,review:1,review:2,review:3,wait:patch")
+        _, state = self.launch(steps=steps, MODEST_TRACE="1")
+        self.assertIn(f"@reference {commit}\n", state)
+        self.assertIn("@review diff --git a/example b/example\n@review let value = 3", state)
+        self.assertNotIn("@review let deleted", state)
+        self.assertNotIn("@review local edit", state)
+        self.assertEqual(self.trace.count(b"git cat-file --batch"), 1)
+        self.assertNotIn(b"git cat-file blob", self.trace)
+        self.assertNotIn(b"git --literal-pathspecs diff-tree", self.trace)
+
+    def test_review_large_commit_falls_back_to_the_selected_path(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("First files")
+        self.fixture("a.txt", "small change\n")
+        self.fixture("b.txt", "x" * (2 << 20))
+        self.commit("Large patch")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:review,wait:patch"
+        _, state = self.launch(steps=steps, MODEST_TRACE="1")
+        self.assertIn("@review small change\n", state)
+        self.assertIn(b"git --literal-pathspecs diff-tree", self.trace)
+
     def test_review_tabs_preview_keep_and_exit_from_the_sidebar(self):
         self.git("init", "-q", "-b", "fixture")
         self.fixture("third.txt", "last file\n")
