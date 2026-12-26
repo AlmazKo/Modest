@@ -80,6 +80,7 @@ final class CommitList: NSTableView {
     private var columns = Set((UserDefaults.standard.stringArray(forKey: "commitColumns") ?? ["author", "date", "time"]).compactMap(Column.init(rawValue:)))
     private var showGraph = !UserDefaults.standard.bool(forKey: "hideCommitGraph")
     private var showRefs = !UserDefaults.standard.bool(forKey: "hideCommitLabels")
+    private var showTagNames = !UserDefaults.standard.bool(forKey: "hideCommitTagNames")
     private var graph = HistoryGraph()
     private var commits = [Git.Commit]()
     private var references: Git.HistoryRefs?
@@ -246,7 +247,8 @@ final class CommitList: NSTableView {
     @objc private func showColumns() {
         let menu = NSMenu()
         for (index, option) in [(String(localized: .gitGroupBranches), sidebar.grouped), (String(localized: .gitGraph), showGraph),
-                                (String(localized: .gitLabels), showRefs), (String(localized: .gitCompactTree), sidebar.compact)].enumerated() {
+                                (String(localized: .gitLabels), showRefs), (String(localized: .gitTagNames), showTagNames),
+                                (String(localized: .gitCompactTree), sidebar.compact)].enumerated() {
             let item = menu.addItem(withTitle: option.0, action: #selector(toggleDisplay(_:)), keyEquivalent: "")
             item.tag = index
             item.target = self
@@ -273,6 +275,9 @@ final class CommitList: NSTableView {
         case 2:
             showRefs.toggle()
             UserDefaults.standard.set(!showRefs, forKey: "hideCommitLabels")
+        case 3:
+            showTagNames.toggle()
+            UserDefaults.standard.set(!showTagNames, forKey: "hideCommitTagNames")
         default:
             sidebar.compact.toggle()
             UserDefaults.standard.set(!sidebar.compact, forKey: "regularCommitTree")
@@ -402,7 +407,12 @@ final class CommitList: NSTableView {
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { commits.count }
-    func tableViewSelectionDidChange(_ notification: Notification) { updateSelection() }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        updateSelection()
+        table.enumerateAvailableRowViews { view, _ in
+            (view.view(atColumn: 0) as? CommitCell)?.updateInk(selected: view.isSelected)
+        }
+    }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let view = Popup.Row()
         view.neutral = true
@@ -418,7 +428,8 @@ final class CommitList: NSTableView {
         let refs = references?.labels[commit.id] ?? []
         let visible = refs.filter { $0.kind != .remote || $0 == sidebar.selection }
             .sorted { $0 == sidebar.selection && $1 != sidebar.selection }
-        cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0, compact: sidebar.compact, head: references?.head == commit.id, refs: showRefs ? visible : [])
+        cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0, compact: sidebar.compact,
+                       head: references?.head == commit.id, refs: showRefs ? visible : [], showTagNames: showTagNames, selected: tableView.isRowSelected(row))
         cell.toolTip = ([commit.subject, commit.author + "  " + commit.date + " " + commit.time, commit.id] + refs.map(\.name)).joined(separator: "\n")
         return cell
     }

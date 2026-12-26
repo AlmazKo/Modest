@@ -40,6 +40,55 @@ final class CommitHistoryTests: XCTestCase {
         XCTAssertFalse(last.through.contains(last.lane))
     }
 
+    @MainActor func testTagStackKeepsBranchAndAllNamesOnHover() {
+        let labels = CommitRefs()
+        let branch = Git.Reference(kind: .local, name: "feature/search", id: "a")
+        let tags = (1...5).map { Git.Reference(kind: .tag, name: "v1.\($0)", id: "a") }
+        labels.configure([tags[0]], lane: 0, showTagNames: false)
+        let single = labels.iconWidth
+        XCTAssertGreaterThan(single, 0)
+        XCTAssertEqual(labels.preferredWidth, single)
+        labels.configure(Array(tags.prefix(3)), lane: 0, showTagNames: false)
+        let stacked = labels.iconWidth
+        XCTAssertGreaterThan(stacked, single)
+        labels.configure(tags, lane: 0, showTagNames: false)
+        XCTAssertEqual(labels.preferredWidth, stacked)
+        labels.configure(tags + [branch], lane: 0, showTagNames: false)
+        let withBranch = labels.preferredWidth
+        XCTAssertGreaterThan(withBranch, labels.iconWidth)
+        XCTAssertEqual(labels.toolTip, (tags + [branch]).map(\.name).joined(separator: "\n"))
+        labels.configure(tags + [branch], lane: 0, showTagNames: true)
+        XCTAssertGreaterThan(labels.preferredWidth, withBranch)
+        labels.configure([], lane: 0, showTagNames: true)
+        XCTAssertEqual(labels.preferredWidth, 0)
+        XCTAssertNil(labels.toolTip)
+    }
+
+    @MainActor func testRefsDoNotIndentSubjectsAndSelectedMergesRegainContrast() {
+        let cell = CommitCell()
+        cell.frame = NSRect(x: 0, y: 0, width: 600, height: 27)
+        cell.name.stringValue = "Update the sidebar"
+        cell.detail.stringValue = "Mia Chen"
+        cell.side.stringValue = "26.12 09:26"
+        let ref = Git.Reference(kind: .local, name: "main", id: "a")
+        var graph = HistoryGraph()
+        graph.append(commit("a", "b", "c"), filtered: false, labelled: true)
+        graph.append(commit("b", "c"), filtered: false, labelled: false)
+        cell.configure(graph.rows[0], lanes: 2, compact: true, head: false, refs: [ref], showTagNames: false, selected: false)
+        cell.layoutSubtreeIfNeeded()
+        let start = cell.name.frame.minX
+        XCTAssertLessThan(cell.name.frame.maxX, cell.labels.frame.minX)
+        XCTAssertLessThan(cell.labels.frame.maxX, cell.detail.frame.minX)
+        XCTAssertEqual(cell.name.textColor, HistoryGraph.mergeText)
+        cell.updateInk(selected: true)
+        XCTAssertEqual(cell.name.textColor, .labelColor)
+        cell.configure(graph.rows[1], lanes: 2, compact: true, head: false, refs: [], showTagNames: false, selected: false)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(cell.name.frame.minX, start)
+        XCTAssertEqual(cell.name.textColor, .labelColor)
+        XCTAssertTrue(cell.labels.isHidden)
+    }
+
     @MainActor func testNestedRefsStayIndependentAndFilterByFullName() throws {
         let local = Git.Reference(kind: .local, name: "feature/editor/theme", id: "a")
         let remote = Git.Reference(kind: .remote, name: "origin/feature/editor/theme", id: "b")

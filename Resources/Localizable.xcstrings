@@ -1630,6 +1630,17 @@
           }
         }
       },
+      "git.tagNames": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Tag names"
+            }
+          }
+        }
+      },
       "git.refSearch": {
         "extractionState": "manual",
         "localizations": {

@@ -43,6 +43,8 @@ struct HistoryGraph {
         rows.append(Row(lane: lane, through: through, incoming: incoming, outgoing: outgoing, merge: commit.parents.count > 1))
     }
 
+    static let refText = GitColors.adaptive(0x666D78, 0xADB3BD)
+    static let mergeText = GitColors.adaptive(0x747A85, 0x9CA3AE)
     static let tagColor = GitColors.adaptive(0x99652E, 0xE2B17B)
     private static let palette = [
         GitColors.adaptive(0x5076A2, 0x8CB5E3), GitColors.adaptive(0x8B639B, 0xC5A0DA),
@@ -53,56 +55,100 @@ struct HistoryGraph {
     static func color(_ lane: Int) -> NSColor { palette[lane % palette.count] }
 }
 
-private final class RefBadge: NSView {
-    private let icon = NSImageView(), title = NSTextField(labelWithString: "")
-    private var color = NSColor.labelColor
+/// Keep the tag stack visible even when the branch on the same commit takes up all the text space.
+final class CommitRefs: NSView {
+    private let branch = NSImageView(), tags = NSImageView()
+    private let title = NSTextField(labelWithString: "")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        title.font = .systemFont(ofSize: 10.5, weight: .medium)
+        for icon in [branch, tags] {
+            icon.imageScaling = .scaleProportionallyUpOrDown
+            addSubview(icon)
+        }
+        tags.contentTintColor = HistoryGraph.tagColor
+        title.font = .systemFont(ofSize: 11)
+        title.textColor = HistoryGraph.refText
         title.lineBreakMode = .byTruncatingMiddle
         title.cell?.usesSingleLineMode = true
-        addSubview(icon)
         addSubview(title)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ refs: [Git.Reference], lane: Int) {
-        guard let ref = refs.first else { title.stringValue = ""; return }
-        color = ref.kind == .tag ? HistoryGraph.tagColor : HistoryGraph.color(lane)
-        let ink = NSColor(name: nil) { [color] appearance in
-            color.blended(withFraction: 0.24, of: .labelColor) ?? color
+    // Only the two exposed edges of each tag behind the first one are visible.
+    private static let stacks = (0...2).map { depth in
+        let offset = CGFloat(depth) * 4
+        let image = NSImage(size: NSSize(width: 12 + offset, height: 12), flipped: true) { _ in
+            for i in 0...depth {
+                let x = CGFloat(i) * 4
+                let path = NSBezierPath()
+                path.lineWidth = 1.1
+                path.lineJoinStyle = .round
+                path.lineCapStyle = .round
+                path.move(to: NSPoint(x: x + 5.2, y: 11))
+                path.line(to: NSPoint(x: x + 1, y: 6.8))
+                path.line(to: NSPoint(x: x + 6.8, y: 1))
+                if i == depth {
+                    path.line(to: NSPoint(x: x + 11, y: 1))
+                    path.line(to: NSPoint(x: x + 11, y: 5.2))
+                    path.close()
+                } else {
+                    path.line(to: NSPoint(x: x + 8.5, y: 1))
+                }
+                NSColor.black.withAlphaComponent(1 - CGFloat(depth - i) * 0.18).setStroke()
+                path.stroke()
+            }
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: NSRect(x: offset + 7.7, y: 2.7, width: 1.6, height: 1.6)).fill()
+            return true
         }
-        icon.contentTintColor = ink
-        icon.image = ref.kind == .local ? FileIcon.branch : NSImage(systemSymbolName: ref.kind == .tag ? "tag" : "cloud", accessibilityDescription: nil)
-        title.textColor = ink
-        title.stringValue = String(ref.name.split(separator: "/").last ?? "") + (refs.count > 1 ? " +\(refs.count - 1)" : "")
-        needsDisplay = true
+        image.isTemplate = true
+        return image
+    }
+
+    func configure(_ refs: [Git.Reference], lane: Int, showTagNames: Bool) {
+        let branches = refs.filter { $0.kind != .tag }
+        let tagRefs = refs.filter { $0.kind == .tag }
+        branch.image = branches.first.flatMap {
+            $0.kind == .remote ? NSImage(systemSymbolName: "cloud", accessibilityDescription: nil) : FileIcon.branch
+        }
+        branch.contentTintColor = HistoryGraph.color(lane)
+        tags.image = tagRefs.isEmpty ? nil : Self.stacks[min(tagRefs.count, 3) - 1]
+        func caption(_ group: [Git.Reference]) -> String? {
+            guard let ref = group.first else { return nil }
+            let name = ref.kind == .local ? String(ref.name.split(separator: "/").last ?? "") : ref.name
+            return name + (group.count > 1 ? " +\(group.count - 1)" : "")
+        }
+        title.lineBreakMode = showTagNames && !tagRefs.isEmpty && !branches.isEmpty ? .byTruncatingTail : .byTruncatingMiddle
+        title.stringValue = [caption(branches), showTagNames ? caption(tagRefs) : nil].compactMap { $0 }.joined(separator: " · ")
+        toolTip = refs.isEmpty ? nil : refs.map(\.name).joined(separator: "\n")
+        setAccessibilityLabel(toolTip)
         needsLayout = true
     }
 
-    var preferredWidth: CGFloat { title.stringValue.isEmpty ? 0 : ceil(title.intrinsicContentSize.width) + 25 }
+    var iconWidth: CGFloat {
+        (branch.image == nil ? 0 : 12) + (tags.image?.size.width ?? 0) + (branch.image != nil && tags.image != nil ? 3 : 0)
+    }
+
+    var preferredWidth: CGFloat { iconWidth + (title.stringValue.isEmpty ? 0 : ceil(title.intrinsicContentSize.width) + 6) }
 
     override func layout() {
         super.layout()
-        icon.frame = NSRect(x: 5, y: bounds.midY - 5.5, width: 11, height: 11)
+        let y = bounds.midY - 6, width = iconWidth
+        branch.frame = NSRect(x: 0, y: y, width: 12, height: 12)
+        let tagWidth = tags.image?.size.width ?? 0
+        tags.frame = NSRect(x: width - tagWidth, y: y, width: tagWidth, height: 12)
         let h = title.intrinsicContentSize.height
-        title.frame = NSRect(x: 17, y: bounds.midY - h / 2, width: max(0, bounds.width - 21), height: h)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        color.withAlphaComponent(0.13).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        title.frame = NSRect(x: width + 1, y: bounds.midY - h / 2, width: max(0, bounds.width - width - 1), height: h)
     }
 }
 
 final class CommitCell: NSTableCellView {
     let code = NSTextField(labelWithString: ""), name = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: ""), side = NSTextField(labelWithString: "")
-    private let badge = RefBadge()
+    let labels = CommitRefs()
     private var graph: HistoryGraph.Row?
-    private var isHead = false
+    private var isHead = false, isMerge = false
     private var laneCount = 0, compact = false
 
     init() {
@@ -119,18 +165,26 @@ final class CommitCell: NSTableCellView {
         name.font = .systemFont(ofSize: 12.5)
         side.alignment = .right
         side.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        addSubview(badge)
+        addSubview(labels)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ row: HistoryGraph.Row, lanes: Int, compact: Bool, head: Bool, refs: [Git.Reference]) {
+    func configure(_ row: HistoryGraph.Row, lanes: Int, compact: Bool, head: Bool, refs: [Git.Reference], showTagNames: Bool, selected: Bool) {
         graph = lanes > 0 ? row : nil
         laneCount = lanes
         self.compact = compact
         isHead = head
-        badge.configure(refs, lane: row.lane)
+        isMerge = row.merge
+        updateInk(selected: selected)
+        labels.configure(refs, lane: row.lane, showTagNames: showTagNames)
         needsLayout = true
         needsDisplay = true
+    }
+
+    func updateInk(selected: Bool) {
+        let subdued = isMerge && !selected
+        name.textColor = subdued ? HistoryGraph.mergeText : .labelColor
+        for label in [code, detail, side] { label.textColor = subdued ? HistoryGraph.mergeText : .secondaryLabelColor }
     }
 
     private var spacing: CGFloat { compact ? 8 : bounds.width < 460 ? 9 : 12 }
@@ -146,11 +200,18 @@ final class CommitCell: NSTableCellView {
         side.frame = NSRect(x: w - end - 16, y: y, width: end, height: 16)
         detail.frame = NSRect(x: side.frame.minX - author - 8, y: y, width: author, height: 15)
         let available = max(0, detail.frame.minX - 6 - x - hash)
-        let badgeWidth = available < 125 ? 0 : min(badge.preferredWidth, floor(available * 0.38), floor(w * 0.16))
-        badge.isHidden = badgeWidth == 0
-        badge.frame = NSRect(x: x + hash, y: bounds.midY - 8.5, width: badgeWidth, height: 17)
-        let inset = badgeWidth > 0 ? badgeWidth + 6 : 0
-        name.frame = NSRect(x: x + hash + inset, y: y - 1, width: max(0, available - inset), height: 17)
+        // Long ref names may use spare room, but should not push a short subject into truncation.
+        var labelWidth: CGFloat = 0
+        let icons = labels.iconWidth
+        if icons > 0 {
+            let spare = available - ceil(name.intrinsicContentSize.width) - 12
+            let limit = min(floor(available * 0.5), max(spare, min(floor(available * 0.38), floor(w * 0.16))))
+            if limit >= icons { labelWidth = limit < icons + 30 ? icons : min(labels.preferredWidth, limit) }
+        }
+        labels.isHidden = labelWidth == 0
+        labels.frame = NSRect(x: x + hash + available - labelWidth, y: bounds.midY - 8.5, width: labelWidth, height: 17)
+        let gap: CGFloat = labelWidth > 0 ? 6 : 0
+        name.frame = NSRect(x: x + hash, y: y - 1, width: max(0, available - labelWidth - gap), height: 17)
     }
 
     override func draw(_ dirtyRect: NSRect) {
