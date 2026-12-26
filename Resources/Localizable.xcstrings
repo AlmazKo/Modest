@@ -2346,6 +2346,50 @@
           }
         }
       },
+      "git.worktree": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Worktree"
+            }
+          }
+        }
+      },
+      "git.worktreeDetached": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Detached HEAD"
+            }
+          }
+        }
+      },
+      "git.worktreeMain": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Main"
+            }
+          }
+        }
+      },
+      "git.worktrees": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Worktrees"
+            }
+          }
+        }
+      },
     "key.space": {
       "extractionState": "manual",
       "localizations": {

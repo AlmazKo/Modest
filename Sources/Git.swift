@@ -212,23 +212,66 @@ enum Git {
         return status
     }
 
-    /// The branch checked out, or a short hash when HEAD is detached.
-    static func branch(root: URL) -> String? {
+    struct Checkout: Equatable {
+        let root: URL
+        let name: String
+        let linked: Bool
+        let detached: Bool
+    }
+
+    static func checkout(root: URL) -> Checkout? {
         func line(_ url: URL) -> String? {
             guard let data = try? DocumentFile.read(url, limit: 8192) else { return nil }
             return String(data: data, encoding: .utf8)
         }
         var git = root.appendingPathComponent(".git")
+        var linked = false
         // In a linked work tree .git is a file naming the real directory.
         if let pointer = line(git), pointer.hasPrefix("gitdir:") {
             let path = pointer.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
-            git = URL(fileURLWithPath: path, relativeTo: root)
+            git = path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true) : root.appendingPathComponent(path, isDirectory: true)
+            // A submodule also has a gitfile, but only a linked checkout has a commondir.
+            linked = FileManager.default.fileExists(atPath: git.appendingPathComponent("commondir").path)
         }
         guard let head = line(git.appendingPathComponent("HEAD")) else { return nil }
         let text = head.trimmingCharacters(in: .whitespacesAndNewlines)
         let branchPrefix = "ref: refs/heads/"
-        let abbreviatedHashLength = 7
-        return text.hasPrefix(branchPrefix) ? String(text.dropFirst(branchPrefix.count)) : String(text.prefix(abbreviatedHashLength))
+        let detached = !text.hasPrefix(branchPrefix)
+        let name = detached ? String(text.prefix(7)) : String(text.dropFirst(branchPrefix.count))
+        return Checkout(root: root, name: name, linked: linked, detached: detached)
+    }
+
+    static func worktrees(root: URL, request: Request? = nil) -> [Checkout] {
+        guard let data = run(["worktree", "list", "--porcelain", "-z"], in: root, request: request) else { return [] }
+        return parseWorktrees(data).filter {
+            FileManager.default.fileExists(atPath: $0.root.appendingPathComponent(".git").path)
+        }
+    }
+
+    static func parseWorktrees(_ data: Data) -> [Checkout] {
+        var result = [Checkout]()
+        var path: String?, head: String?, branch: String?
+        var main = true, detached = false
+        for field in data.split(separator: 0, omittingEmptySubsequences: false) {
+            if field.isEmpty {
+                if let path, !path.isEmpty, let name = branch ?? (detached ? head : nil), !name.isEmpty {
+                    result.append(Checkout(root: URL(fileURLWithPath: path, isDirectory: true),
+                                           name: name, linked: !main, detached: detached))
+                }
+                main = false
+                path = nil
+                branch = nil
+                head = nil
+                detached = false
+                continue
+            }
+            guard let line = String(data: field, encoding: .utf8) else { continue }
+            if line.hasPrefix("worktree /") { path = String(line.dropFirst("worktree ".count)) }
+            else if line.hasPrefix("branch refs/heads/") { branch = String(line.dropFirst("branch refs/heads/".count)) }
+            else if line.hasPrefix("HEAD ") { head = String(line.dropFirst(5).prefix(7)) }
+            else if line == "detached" { detached = true }
+        }
+        return result
     }
 }
 

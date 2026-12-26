@@ -81,6 +81,10 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     private let gitBar = NSView()
     private let branchIcon = NSImageView()
     private let branchLabel = NSButton()
+    private let worktreeBadge = NSButton()
+    private var worktreeDrop: Popup.Drop?
+    private weak var worktreeMenu: WorktreeMenu?
+    private var menuRequest: Git.Request?
     private let historyButton = RoundButton(symbol: "clock.arrow.circlepath", label: String(localized: .gitHistory), flat: true, weight: .regular, showsHover: false)
     private let tools = NSStackView(), gitTools = NSStackView()
     private var islandHeight: NSLayoutConstraint!
@@ -166,10 +170,14 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         if row >= 0, outline.selectedRow != row { quietlySelect(row) }
     }
 
-    var branch: String? { didSet { if branch != oldValue { updateReference() } } }
+    var checkout: Git.Checkout? { didSet { if checkout != oldValue { updateReference() } } }
+    var branch: String? { checkout?.name }
     var referenceText: String { review?.reference.title ?? branchLabel.title }
 
     private func updateReference() {
+        menuRequest?.cancel()
+        menuRequest = nil
+        worktreeDrop?.close()
         guard isViewLoaded else { return }
         gitBar.isHidden = branch == nil || review != nil
         island.isHidden = branch == nil && review == nil
@@ -182,11 +190,61 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
                                range: NSRange(title.string.startIndex...slash, in: title.string))
         }
         branchLabel.attributedTitle = title
-        branchLabel.toolTip = branch
+        worktreeBadge.isHidden = checkout?.linked != true
+        branchLabel.setAccessibilityValue(branch)
     }
 
     @objc private func showBranchMenu() {
-        guard let branch, review == nil else { return }
+        guard let checkout, review == nil else { return }
+        if let worktreeDrop { worktreeDrop.close(); return }
+        menuRequest?.cancel()
+        let wasKey = gitBar.window?.isKeyWindow == true
+        let request = Git.Request()
+        menuRequest = request
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let entries = Git.worktrees(root: checkout.root, request: request)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, menuRequest === request, let window = gitBar.window, !wasKey || window.isKeyWindow,
+                      !gitBar.isHiddenOrHasHiddenAncestor else { return }
+                menuRequest = nil
+                showWorktrees(entries, checkout: checkout, in: window)
+            }
+        }
+    }
+
+    private func showWorktrees(_ entries: [Git.Checkout], checkout: Git.Checkout, in window: NSWindow) {
+        guard entries.count > 1, let active = entries.firstIndex(where: { $0.root.path == checkout.root.path }) else {
+            showFileMenu(checkout.name)
+            return
+        }
+        let picker = WorktreeMenu(entries: entries, active: active, width: gitBar.bounds.width,
+                                  height: min(490, (window.screen?.visibleFrame.height ?? 600) - 80),
+                                  changedOnly: changedOnly, canFilter: changesButton.isEnabled)
+        let drop = Popup.Drop(content: picker)
+        worktreeMenu = picker
+        worktreeDrop = drop
+        drop.onClose = { [weak self] in self?.worktreeDrop = nil }
+        picker.onChoose = { [weak self, weak drop] choice in
+            drop?.close()
+            guard let self else { return }
+            switch choice {
+            case .folder(let url):
+                guard url.path != checkout.root.path else { return }
+                guard FileManager.default.fileExists(atPath: url.appendingPathComponent(".git").path) else {
+                    NSSound.beep()
+                    return
+                }
+                onRoot?(url)
+            case .files(let changed):
+                if changed != changedOnly { toggleChangedOnly(nil) }
+            case .history: showHistory()
+            }
+        }
+        drop.show(under: gitBar.bounds, of: gitBar, centered: true, above: true)
+        drop.focus(picker.view)
+    }
+
+    private func showFileMenu(_ branch: String) {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(withTitle: branch, action: nil, keyEquivalent: "").isEnabled = false
@@ -327,11 +385,29 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         branchLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         branchLabel.target = self
         branchLabel.action = #selector(showBranchMenu)
+        worktreeBadge.isBordered = false
+        worktreeBadge.bezelStyle = .regularSquare
+        worktreeBadge.attributedTitle = NSAttributedString(string: String(localized: .gitWorktree), attributes: [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .medium), .foregroundColor: WorktreeMenu.accent
+        ])
+        worktreeBadge.wantsLayer = true
+        worktreeBadge.layer?.backgroundColor = WorktreeMenu.accent.withAlphaComponent(0.12).cgColor
+        worktreeBadge.layer?.cornerRadius = 5
+        worktreeBadge.target = self
+        worktreeBadge.action = #selector(showBranchMenu)
+        let chevron = NSImageView()
+        chevron.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: nil)
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.widthAnchor.constraint(equalToConstant: 9).isActive = true
+        chevron.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(showBranchMenu)))
+        let reference = NSStackView(views: [branchLabel, worktreeBadge, chevron])
+        reference.spacing = 5
+        reference.alignment = .centerY
         island.wantsLayer = true
         islandHeight = island.heightAnchor.constraint(equalToConstant: GitIsland.rowHeight)
         gitBar.translatesAutoresizingMaskIntoConstraints = false
         island.addSubview(gitBar)
-        for v in [branchIcon, branchLabel, gitTools] as [NSView] {
+        for v in [branchIcon, reference, gitTools] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             gitBar.addSubview(v)
         }
@@ -367,10 +443,12 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
             heading.leadingAnchor.constraint(equalTo: parentPath.trailingAnchor),
             afterHeading,
             branchIcon.leadingAnchor.constraint(equalTo: gitBar.leadingAnchor, constant: 10),
-            branchIcon.centerYAnchor.constraint(equalTo: branchLabel.centerYAnchor),
-            branchLabel.leadingAnchor.constraint(equalTo: branchIcon.trailingAnchor, constant: 4),
-            branchLabel.trailingAnchor.constraint(lessThanOrEqualTo: gitTools.leadingAnchor, constant: -7),
-            branchLabel.centerYAnchor.constraint(equalTo: gitBar.centerYAnchor),
+            branchIcon.centerYAnchor.constraint(equalTo: gitBar.centerYAnchor),
+            reference.leadingAnchor.constraint(equalTo: branchIcon.trailingAnchor, constant: 4),
+            reference.trailingAnchor.constraint(lessThanOrEqualTo: gitTools.leadingAnchor, constant: -7),
+            reference.centerYAnchor.constraint(equalTo: gitBar.centerYAnchor),
+            worktreeBadge.heightAnchor.constraint(equalToConstant: 17),
+            worktreeBadge.widthAnchor.constraint(equalToConstant: ceil(worktreeBadge.attributedTitle.size().width) + 10),
             headerRule.leadingAnchor.constraint(equalTo: head.leadingAnchor, constant: 10),
             headerRule.trailingAnchor.constraint(equalTo: head.trailingAnchor, constant: -10),
             headerRule.bottomAnchor.constraint(equalTo: head.bottomAnchor),
@@ -802,6 +880,10 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         switch step {
         case "last": if outline.numberOfRows > 0 { outline.scrollRowToVisible(outline.numberOfRows - 1) }
         case "changed": toggleChangedOnly(nil)
+        case "worktrees": branchLabel.performClick(nil)
+        case "worktree-badge": worktreeBadge.performClick(nil)
+        case "worktree-next": worktreeMenu?.debugMove(125)
+        case "worktree-prev": worktreeMenu?.debugMove(126)
         case "exitreview": review?.exitReviewButton.performClick(nil)
         case "down", "up":
             let row = outline.selectedRow + (step == "down" ? 1 : -1)
@@ -924,6 +1006,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     /// Debug: the outline itself, for drawing offscreen (the glass sidebar around it does not draw there).
     var outlineForSnapshot: NSView { outline }
     var footerForSnapshot: NSView? { review?.navigation ?? (gitBar.isHidden ? nil : gitBar) }
+    var worktreesForSnapshot: NSView? { worktreeMenu?.view.window?.contentView }
 
     /// Debug: what a click on the named path would do.
     func activate(path: String) {

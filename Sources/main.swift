@@ -464,6 +464,7 @@ import AppKit
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
                     }
                     write(window.contentView?.superview, path + ".window.png")
+                    write(tree?.worktreesForSnapshot, path + ".worktrees.png")
                     if let history = commitHistory { write(history.contentForSnapshot, path + ".history.png") }
                     if let info = review?.infoContent { write(info.view.window?.contentView, path + ".commit.png") }
                     if let panes = review?.split {
@@ -1116,6 +1117,7 @@ import AppKit
         folder = u
         gitRoot = nil
         branch = nil
+        tree?.checkout = nil
         leftBelow = []   // another folder altogether, unless the ↑ or its way back says otherwise after this
         refreshScopes()
         let resolved = u.resolvingSymlinksInPath().standardizedFileURL.path
@@ -1591,7 +1593,7 @@ import AppKit
             // With a folder open, only its repository determines the branch shown in the sidebar.
             let top = folder != nil ? folderRoot : fileRoot, everything = stale || top != last
             let status = everything ? folderRoot.flatMap { Git.status(root: $0) } : nil
-            let branch = everything ? top.flatMap { Git.branch(root: $0) } : nil
+            let checkout = everything ? top.flatMap { Git.checkout(root: $0) } : nil
             DispatchQueue.main.async { [self] in
                 guard request == gitRequest else { return }   // (what was not read stays stale for the request that is current)
                 if head != known, d.loading == nil, d.url == file {   // (a file still being read is compared once it is whole)
@@ -1602,7 +1604,8 @@ import AppKit
                 gitStale = false
                 gitRoot = top
                 tree?.workingStatus = status
-                if self.branch != branch { self.branch = branch; updateTitle() }
+                tree?.checkout = checkout
+                if self.branch != checkout?.name { self.branch = checkout?.name; updateTitle() }
             }
         }
     }
@@ -1690,7 +1693,6 @@ import AppKit
     private var offersRendering: Bool { refused == nil && (editor.hasRendering || doc.htmlMode != nil) }
 
     private func updateTitle() {
-        tree?.branch = branch
         guard root.review == nil else { updateTabs(); return }
         showNotice()
         window.title = doc.vacant ? folder?.lastPathComponent ?? "Modest" : doc.title

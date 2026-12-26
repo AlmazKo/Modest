@@ -62,6 +62,37 @@ final class DirectoryTests: XCTestCase {
         }
     }
 
+    func testWorktreeListKeepsGitOrderPathsAndFullBranchNames() {
+        let fields = ["worktree /Users/dev/My App", "HEAD abcdef0123", "branch refs/heads/release/255", "",
+                      "worktree /Users/dev/line\nbreak", "HEAD 9876543210", "branch refs/heads/feature/editor/search", "locked away", "",
+                      "worktree /Users/dev/review", "HEAD a13ed7bfe5", "detached", "", ""]
+        let entries = Git.parseWorktrees(Data(fields.joined(separator: "\0").utf8))
+        XCTAssertEqual(entries.map(\.name), ["release/255", "feature/editor/search", "a13ed7b"])
+        XCTAssertEqual(entries.map(\.linked), [false, true, true])
+        XCTAssertEqual(entries.map(\.detached), [false, false, true])
+        XCTAssertEqual(entries.map(\.root.path), ["/Users/dev/My App", "/Users/dev/line\nbreak", "/Users/dev/review"])
+    }
+
+    func testBareMainDoesNotTurnFirstLinkedCheckoutIntoMain() {
+        let fields = ["worktree /repo.git", "bare", "", "worktree /feature", "HEAD 12345678",
+                      "branch refs/heads/feature", "", "worktree /broken", "HEAD 45678901", "", ""]
+        let entries = Git.parseWorktrees(Data(fields.joined(separator: "\0").utf8))
+        XCTAssertEqual(entries.map(\.name), ["feature"])
+        XCTAssertEqual(entries.map(\.linked), [true])
+    }
+
+    func testGitfileNeedsCommonDirectoryForWorktreeBadge() throws {
+        try write("metadata/HEAD", "ref: refs/heads/feature/ui\n")
+        try write(".git", "gitdir: metadata\n")
+        XCTAssertEqual(Git.checkout(root: root)?.linked, false)
+        try write("metadata/commondir", "../..\n")
+        XCTAssertEqual(Git.checkout(root: root)?.linked, true)
+        XCTAssertEqual(Git.checkout(root: root)?.name, "feature/ui")
+        try write("metadata/HEAD", "1234567890123456789012345678901234567890\n")
+        XCTAssertEqual(Git.checkout(root: root)?.name, "1234567")
+        XCTAssertEqual(Git.checkout(root: root)?.detached, true)
+    }
+
     func testGitSandboxCanReadButCannotWriteConfiguration() throws {
         let config = try write("sample.config", "[test]\nvalue = original\n")
         let command = ["config", "--file", config.path, "test.value"]
