@@ -183,8 +183,7 @@ final class CommitRefs: NSView {
         }
         title.lineBreakMode = showTagNames && !tagRefs.isEmpty && !branches.isEmpty ? .byTruncatingTail : .byTruncatingMiddle
         title.stringValue = [caption(branches), showTagNames ? caption(tagRefs) : nil].compactMap { $0 }.joined(separator: " · ")
-        toolTip = refs.isEmpty ? nil : refs.map(\.name).joined(separator: "\n")
-        setAccessibilityLabel(toolTip)
+        setAccessibilityLabel(refs.isEmpty ? nil : refs.map(\.name).joined(separator: "\n"))
         needsLayout = true
     }
 
@@ -216,7 +215,12 @@ final class CommitCell: NSTableCellView {
     private var graph: HistoryGraph.Row?
     private var isHead = false, isMerge = false
     private var laneCount = 0
-    var focus: HistoryGraph.Track? { didSet { if focus != oldValue { needsDisplay = true } } }
+    var focus: HistoryGraph.Track? {
+        didSet {
+            guard graph != nil, focus != oldValue else { return }
+            setNeedsDisplay(NSRect(x: 0, y: 0, width: x(laneCount - 1) + 6, height: bounds.height))
+        }
+    }
 
     init() {
         super.init(frame: .zero)
@@ -329,26 +333,17 @@ final class CommitCell: NSTableCellView {
         super.draw(dirtyRect)
         guard let graph else { return }
         let lane = graph.lane, mid = bounds.midY
-        func focused(_ i: Int) -> Bool { focus == graph.track(i) }
-        func color(_ i: Int) -> NSColor {
-            let ink = HistoryGraph.color(i)
-            return focus == nil || focused(i) ? ink : ink.withAlphaComponent(0.25)
-        }
-        func stroke(_ i: Int) -> CGFloat { focused(i) ? 2.6 : 1.65 }
+        let normalWidth: CGFloat = 1.65
+        func stroke(_ i: Int) -> CGFloat { focus == graph.track(i) ? 2.1 : normalWidth }
         func line(_ other: Int, _ end: CGFloat, clear: Bool = false) {
             guard max(lane, other) < HistoryGraph.maxLanes else { return }
             let i = end == top ? other : graph.owner(of: other)
             let path = arc(lane, other, mid, end)
-            color(i).setStroke()
-            path.lineWidth = stroke(i) + (clear ? 3.5 : 0)
+            HistoryGraph.color(i).setStroke()
+            path.lineWidth = clear ? normalWidth + 3.5 : stroke(i)
             path.stroke()
         }
 
-        let related = focused(lane) || graph.joining.map(focused) == true || graph.outgoing.contains { focused(graph.owner(of: $0)) }
-        if let focus, related {
-            HistoryGraph.color(focus.lane).withAlphaComponent(0.10).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 6, yRadius: 6).fill()
-        }
         // Cut the wider arc out of the vertical strokes alone, leaving the row's actual background visible.
         let crossings = graph.outgoing.filter { graph.crossesThroughLane(to: $0) }
         let upper = graph.joining.flatMap { graph.crossesThroughLane(to: $0) ? $0 : nil }
@@ -356,7 +351,7 @@ final class CommitCell: NSTableCellView {
         let cut = !crossings.isEmpty || upper != nil
         if cut { context?.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil) }
         for i in graph.through {
-            color(i).setStroke()
+            HistoryGraph.color(i).setStroke()
             let path = arc(i, i, top, bottom)
             path.lineWidth = stroke(i)
             path.stroke()
@@ -387,19 +382,18 @@ final class CommitCell: NSTableCellView {
             path.line(to: NSPoint(x: x(i) + 3.5, y: mid - 3 * direction))
             path.lineJoinStyle = .round
             path.lineWidth = stroke(i)
-            color(i).setStroke()
+            HistoryGraph.color(i).setStroke()
             path.stroke()
         }
         if graph.incoming { line(lane, top) }
         if let join = graph.joining { line(join, top) }
         for i in graph.outgoing { line(i, bottom) }
-        let ink = lane < HistoryGraph.maxLanes ? color(lane) : NSColor.secondaryLabelColor
+        let ink = lane < HistoryGraph.maxLanes ? HistoryGraph.color(lane) : NSColor.secondaryLabelColor
         let center = center(of: min(lane, laneCount - 1))
         func dot(_ radius: CGFloat, _ color: NSColor) {
             color.setFill()
             NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)).fill()
         }
-        if focused(lane) { dot(7, ink.withAlphaComponent(0.18)) }
         if graph.merge || isHead {
             dot(5, ink)
             dot(3.3, Popup.page(for: self))

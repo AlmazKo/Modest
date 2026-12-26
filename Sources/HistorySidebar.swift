@@ -77,7 +77,6 @@ import AppKit
         field.sendsSearchStringImmediately = true
         field.delegate = self
         field.isHidden = true
-        find.toolTip = field.placeholderString
         find.target = self
         find.action = #selector(toggleFind)
         closeFind.target = self
@@ -283,6 +282,6 @@ import AppKit
         let found = search.found[ObjectIdentifier(item)] ?? (query.isEmpty ? [] : TreeOutlineView.match(item.title, query) ?? [])
         let color = pinned ? GitColors.adaptive(0x385F8A, 0x98BFE9) : NSColor.labelColor
         cell.configure(item.title, look: look, font: font, color: color, found: found)
-        cell.toolTip = item.ref?.name
+        cell.setAccessibilityLabel(item.ref?.name ?? item.title)
     }
 }

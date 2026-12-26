@@ -93,6 +93,30 @@ final class CommitHistoryTests: XCTestCase {
         XCTAssertEqual(graph.rows[6].outgoing, [0])
     }
 
+    @MainActor func testHoverOnlyThickensTheTrackedLine() throws {
+        let cell = CommitCell()
+        cell.frame = NSRect(x: 0, y: 0, width: 600, height: 28)
+        let row = HistoryGraph.Row(lane: 0, through: [1], incoming: true, outgoing: [0], merge: false)
+        cell.configure(row, lanes: 2, head: false, refs: [], showTagNames: false, selected: true)
+        cell.layoutSubtreeIfNeeded()
+        func snapshot() throws -> NSBitmapImageRep {
+            let image = try XCTUnwrap(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+            cell.cacheDisplay(in: cell.bounds, to: image)
+            return image
+        }
+        let idle = try snapshot()
+        cell.focus = row.track(0)
+        let hover = try snapshot()
+        let scale = idle.pixelsHigh / 28
+        func alpha(_ image: NSBitmapImageRep, _ x: Int, _ y: Int) throws -> CGFloat {
+            try XCTUnwrap(image.colorAt(x: (x + 1) * scale - 1, y: y * scale)).alphaComponent
+        }
+        XCTAssertGreaterThan(try alpha(hover, 20, 4), try alpha(idle, 20, 4))
+        for (x, y) in [(26, 14), (32, 4), (120, 14)] {
+            XCTAssertEqual(try alpha(hover, x, y), try alpha(idle, x, y))
+        }
+    }
+
     @MainActor func testArcLeavesTwoGapsOnCrossedLaneAndNoneAtJunction() throws {
         for (from, to) in [(0, 2), (2, 0)] {
             let cell = CommitCell()
@@ -143,7 +167,7 @@ final class CommitHistoryTests: XCTestCase {
         XCTAssertFalse(last.through.contains(last.lane))
     }
 
-    @MainActor func testTagStackKeepsBranchAndAllNamesOnHover() {
+    @MainActor func testTagStackKeepsAccessibleNamesWithoutTooltips() {
         let labels = CommitRefs()
         let branch = Git.Reference(kind: .local, name: "feature/search", id: "a")
         let tags = (1...5).map { Git.Reference(kind: .tag, name: "v1.\($0)", id: "a") }
@@ -159,7 +183,8 @@ final class CommitHistoryTests: XCTestCase {
         labels.configure(tags + [branch], lane: 0, showTagNames: false)
         let withBranch = labels.preferredWidth
         XCTAssertGreaterThan(withBranch, labels.iconWidth)
-        XCTAssertEqual(labels.toolTip, (tags + [branch]).map(\.name).joined(separator: "\n"))
+        XCTAssertNil(labels.toolTip)
+        XCTAssertEqual(labels.accessibilityLabel(), (tags + [branch]).map(\.name).joined(separator: "\n"))
         labels.configure(tags + [branch], lane: 0, showTagNames: true)
         XCTAssertGreaterThan(labels.preferredWidth, withBranch)
         labels.configure([], lane: 0, showTagNames: true)
@@ -203,6 +228,10 @@ final class CommitHistoryTests: XCTestCase {
         let tree = try XCTUnwrap(scroll.documentView as? TreeOutlineView)
         XCTAssertEqual(tree.numberOfRows, 8)
         XCTAssertEqual(tree.level(forRow: 3), 3)
+        let branch = try XCTUnwrap(tree.view(atColumn: 0, row: 3, makeIfNecessary: true) as? FileCell)
+        XCTAssertNil(branch.toolTip)
+        XCTAssertEqual(branch.accessibilityLabel(), local.name)
+        XCTAssertFalse(branch.subviews.compactMap { $0 as? NSTextField }.contains { $0.allowsExpansionToolTips })
         XCTAssertEqual(tree.indentationPerLevel, TreeIcon.indent)
         XCTAssertEqual(tree.rowHeight, ceil(Settings.treeSize * 1.2) + CGFloat(Settings.treeSpacing))
         let feature = try XCTUnwrap(tree.item(atRow: 1))

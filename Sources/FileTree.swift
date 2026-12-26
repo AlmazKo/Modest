@@ -1239,7 +1239,6 @@ final class FileCell: NSTableCellView {
         }
         // Not the cell's imageView/textField: AppKit recolours those itself on selection; paint() does all of it.
         name.lineBreakMode = .byTruncatingMiddle
-        name.allowsExpansionToolTips = true   // a name cut short shows whole over its row while the pointer is on it, as in Finder and IDEA
         name.maximumNumberOfLines = 1
         name.cell?.usesSingleLineMode = true
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1289,6 +1288,7 @@ final class FileCell: NSTableCellView {
     /// In-memory rows use the same icon, label and search highlights as files.
     func configure(_ title: String, look: FileIcon.Look, font: NSFont, color: NSColor, found: [NSRange]) {
         name.font = font
+        name.allowsExpansionToolTips = false
         nameColor = color
         shownName = title
         self.found = found
@@ -1305,6 +1305,7 @@ final class FileCell: NSTableCellView {
 
     /// Everything, every time: a recycled cell keeps whatever it showed last.
     func configure(_ node: FileNode, _ status: Git.Status?, _ label: String, font: NSFont, revisionMark: Character? = nil, reading: Bool = false, found: [NSRange] = []) {
+        name.allowsExpansionToolTips = true
         if name.font != font {
             name.font = font
             let size = font.pointSize

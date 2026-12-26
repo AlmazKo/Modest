@@ -180,8 +180,6 @@ final class CommitList: NSTableView {
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         divider.boxType = .separator
         rule.boxType = .separator
-        columnsButton.toolTip = String(localized: .gitColumns)
-        sideButton.toolTip = String(localized: .gitBranches)
         sideButton.target = self
         sideButton.action = #selector(toggleSidebar)
         columnsButton.target = self
@@ -269,7 +267,6 @@ final class CommitList: NSTableView {
 
     private func chooseScope() {
         scope.stringValue = sidebar.selection?.name ?? String(localized: .gitAllBranches)
-        scope.toolTip = scope.stringValue
         if narrow {
             sidebar.isHidden = true
             panel.makeFirstResponder(field)
@@ -438,7 +435,6 @@ final class CommitList: NSTableView {
         }
         let commit = commits[index]
         hashLabel.stringValue = commit.short
-        hashLabel.toolTip = commit.id
         status.stringValue = commit.author
         let ticket = Git.Request()
         countRequest = ticket
@@ -491,7 +487,7 @@ final class CommitList: NSTableView {
         cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0,
                        head: references?.head == commit.id, refs: showRefs ? visible : [], showTagNames: showTagNames, selected: tableView.isRowSelected(row))
         for button in cell.jumpButtons { button.target = table }
-        cell.toolTip = ([commit.subject, commit.author + "  " + commit.date + " " + commit.time, commit.id] + refs.map(\.name)).joined(separator: "\n")
+        cell.setAccessibilityLabel(([commit.subject, commit.author + "  " + commit.date + " " + commit.time, commit.id] + refs.map(\.name)).joined(separator: "\n"))
         return cell
     }
 
