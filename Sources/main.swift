@@ -464,6 +464,7 @@ import AppKit
                         try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
                     }
                     write(window.contentView?.superview, path + ".window.png")
+                    if let history = commitHistory { write(history.contentForSnapshot, path + ".history.png") }
                     if let info = review?.infoContent { write(info.view.window?.contentView, path + ".commit.png") }
                     if let panes = review?.split {
                         for (side, view) in [("before", panes.left), ("after", panes.right)] {
@@ -1147,21 +1148,21 @@ import AppKit
 
     private func showCommits() {
         guard let gitRoot, let branch, let folder, commitHistory == nil else { return }
-        let picker = CommitHistory(root: gitRoot, branch: branch) { [weak self] commits, tip in
+        let picker = CommitHistory(root: gitRoot, branch: branch) { [weak self] commits, tips in
             guard let self, self.folder == folder, self.gitRoot == gitRoot, !commits.isEmpty else { return }
-            self.startReview(commits, tip: tip, in: gitRoot)
+            self.startReview(commits, tips: tips, in: gitRoot)
         }
         picker.onClose = { [weak self] in self?.commitHistory = nil }
         commitHistory = picker
         picker.show(over: window)
     }
 
-    private func startReview(_ commits: [Git.Commit], tip: String, in repository: URL) {
+    private func startReview(_ commits: [Git.Commit], tips: [String], in repository: URL) {
         guard let tree else { return }
         let mode = CommitReview(root: repository, commits: commits, tree: tree)
         mode.onNavigate = { [weak self] commit in
             guard let self, self.gitRoot == repository else { return }
-            self.startReview([commit], tip: tip, in: repository)
+            self.startReview([commit], tips: tips, in: repository)
         }
         mode.onDone = { [weak self] in self?.endReview() }
         mode.diff.onCancel = { [weak self] in
@@ -1175,7 +1176,7 @@ import AppKit
         mode.onTabsChanged = { [weak self] in self?.updateTabs() }
         review = mode
         showDiff()
-        mode.start(tip: tip)
+        mode.start(tips: tips)
     }
 
     private func showDiff() {

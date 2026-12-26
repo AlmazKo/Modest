@@ -380,13 +380,13 @@ private struct CommitTree: Sendable {
         return text
     }
 
-    func start(tip: String) {
+    func start(tips: [String]) {
         tree?.showReview(self)
         tree?.focus()
         // Finding a filtered row can walk a long history. Keep it off the patch queue.
         if commits.count == 1 {
             DispatchQueue.global(qos: .utility).async { [weak self, root, commit = commits[0]] in
-                let pair = Git.neighbors(of: commit, tip: tip, root: root)
+                let pair = Git.neighbors(of: commit, tips: tips, root: root)
                 DispatchQueue.main.async { [weak self] in self?.setNeighbors(pair.older, pair.newer) }
             }
         }

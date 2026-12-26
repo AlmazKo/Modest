@@ -1938,6 +1938,61 @@ class TreeHeadTests(AppTestCase):
         self.assertIn("@review two\n@review three", state)
         self.assertEqual(state.splitlines().count("@review two"), 1)  # Only the old line in the last patch.
 
+    def test_history_browses_local_remote_and_tag_without_changing_checkout(self):
+        self.git("init", "-q", "-b", "fixture")
+        base = self.commit("Root")
+        self.git("switch", "-qc", "feature/editor/theme")
+        self.fixture("Editor/Theme.swift", "let theme = 1\n")
+        theme = self.commit("New theme")
+        self.git("tag", "-a", "v1.0", "-m", "Annotated")
+        self.git("update-ref", "refs/remotes/origin/feature/editor/theme", "HEAD")
+        self.git("switch", "-q", "fixture")
+        self.fixture("other.txt", "work\n")
+        other = self.commit("Other branch")
+        self.fixture("other.txt", "uncommitted\n")
+        before = self.git("status", "--porcelain")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history"
+        _, state = self.launch(steps=steps)
+        self.assertIn(f"{theme} New theme", state)
+        self.assertIn(f"{other} Other branch", state)
+        for ref in ("feature/editor/theme", "origin/feature/editor/theme", "v1.0"):
+            with self.subTest(ref=ref):
+                _, state = self.launch(steps=steps + f",commits:ref:{ref},wait:history")
+                self.assertIn(f"@commits * {theme} New theme", state)
+                self.assertIn(f"@commits - {base} Root", state)
+                self.assertNotIn(f"{other} Other branch", state)
+        _, state = self.launch(steps=steps + f",commits:ref:v1.0,wait:history,commits:{theme},wait:history,"
+                               "commits:review,wait:patch,wait:250")
+        self.assertIn(f"@reference {theme}", state)
+        self.assertIn(f" | {base} | -", state)
+        self.assertEqual(self.git("branch", "--show-current"), b"fixture\n")
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.assertEqual((self.folder / "other.txt").read_text(), "uncommitted\n")
+
+    def test_history_filters_include_merge_parents_and_literal_paths(self):
+        self.git("init", "-q", "-b", "fixture")
+        start = self.commit("Root")
+        self.git("switch", "-qc", "fix/search")
+        self.fixture("Editor/[query].swift", "let q = 1\n")
+        self.git("add", "Editor")
+        self.git("commit", "--author", "Mia Chen <mia@example.org>", "-qm", "Handle spaces")
+        side = self.git("rev-parse", "HEAD").decode()[:8]
+        self.git("switch", "-q", "fixture")
+        self.fixture("other.txt", "another\n")
+        self.commit("Other")
+        self.git("merge", "-q", "--no-ff", "fix/search", "-m", "Merge search")
+        steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:ref:fixture,wait:history"
+        _, state = self.launch(steps=steps + ",commits:merges,wait:history")
+        self.assertIn("Merge search", state)
+        self.assertNotIn(f"{side} Handle spaces", state)
+        self.assertNotIn(f"{start} Root", state)
+        _, state = self.launch(steps=steps + ",commits:first-parent,wait:history")
+        self.assertIn(f"{start} Root", state)
+        self.assertNotIn(f"{side} Handle spaces", state)
+        _, state = self.launch(steps=steps + ",commits:author:mia,commits:path:Editor/[query].swift,wait:history")
+        self.assertIn(f"@commits * {side} Handle spaces", state)
+        self.assertNotIn("Merge search", state)
+
     def test_history_message_search_and_double_click(self):
         self.git("init", "-q", "-b", "fixture")
         self.commit("Start")

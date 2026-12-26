@@ -2,8 +2,9 @@ import Foundation
 
 extension Git {
     struct Commit: Sendable {
-        let id: String, parent: String?, date: String, time: String, timestamp: Date, author: String, subject: String
+        let id: String, parents: [String], date: String, time: String, timestamp: Date, author: String, subject: String
         let position: Int?   // in the unfiltered log at the tip captured by the picker
+        var parent: String? { parents.first }
         var short: String { String(id.prefix(8)) }
 
         // A merge shows what it brought into its first parent. A root compares with the empty tree.
@@ -84,65 +85,6 @@ extension Git {
             }
         }
         return result
-    }
-
-    static let historyPage = 100
-
-    /// Pin pagination and searches to the commit that was current when the picker opened.
-    static func tip(_ root: URL, request: Request) -> String? {
-        run(["rev-parse", "--verify", "HEAD"], in: root, request: request).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines) }
-    }
-
-    static func history(_ root: URL, tip: String, query: String, skip: Int, limit: Int = historyPage + 1, request: Request? = nil) -> [Commit]? {
-        var args = ["log", "-z", "--format=%H%x00%P%x00%ci%x00%ct%x00%an%x00%s", "--no-color", "--no-show-signature",
-                    "--encoding=UTF-8", "--skip=\(skip)", "-n", String(limit)]
-        var revision = tip
-        if !query.isEmpty {
-            // Only a verified object ID can replace the revision. Other input is a literal message search.
-            if (4...64).contains(query.count), query.allSatisfy(\.isHexDigit),
-               let id = run(["rev-parse", "--verify", query.lowercased() + "^{commit}"], in: root, request: request)
-                .map({ String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines) }),
-               id.hasPrefix(query.lowercased()), run(["merge-base", "--is-ancestor", id, tip], in: root, request: request) != nil {
-                revision = id
-                args.append("--no-walk")
-            } else {
-                args += ["--fixed-strings", "--regexp-ignore-case", "--grep=" + query]
-            }
-        }
-        guard let log = run(args + [revision, "--"], in: root, request: request) else { return nil }
-        var records = log.split(separator: 0, omittingEmptySubsequences: false)[...]
-        var commits = [Commit]()
-        while records.count >= 6 {
-            let fields = records.prefix(6).map { String(decoding: $0, as: UTF8.self) }
-            commits.append(Commit(id: fields[0], parent: fields[1].split(separator: " ").first.map(String.init),
-                                  date: String(fields[2].prefix(10)), time: String(fields[2].dropFirst(11).prefix(5)),
-                                  timestamp: Date(timeIntervalSince1970: Double(fields[3]) ?? 0), author: fields[4], subject: fields[5],
-                                  position: query.isEmpty ? skip + commits.count : nil))
-            records = records.dropFirst(6)
-        }
-        return commits
-    }
-
-    /// The log order also accounts for merges. The first parent alone may skip rows in the picker.
-    static func neighbors(of commit: Commit, tip: String, root: URL) -> (older: Commit?, newer: Commit?) {
-        guard let index = commit.position ?? position(of: commit.id, tip: tip, root: root),
-              let page = history(root, tip: tip, query: "", skip: max(0, index - 1), limit: 3),
-              let row = page.firstIndex(where: { $0.id == commit.id }) else { return (nil, nil) }
-        return (row + 1 < page.count ? page[row + 1] : nil, row > 0 ? page[row - 1] : nil)
-    }
-
-    /// Search results have no absolute row. Read only IDs until we reach the selected commit.
-    private static func position(of id: String, tip: String, root: URL) -> Int? {
-        if id == tip { return 0 }
-        let target = Data(id.utf8)
-        var skip = 0, count = 512
-        while let data = run(["rev-list", "--skip=\(skip)", "-n", String(count), tip, "--"], in: root) {
-            if let match = data.range(of: target) { return skip + match.lowerBound / (target.count + 1) }
-            if data.count < count * (target.count + 1) { break }
-            skip += count
-            count = min(count * 2, 65536)
-        }
-        return nil
     }
 
     struct CommitDetails: Sendable {

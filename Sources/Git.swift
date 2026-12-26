@@ -116,7 +116,7 @@ enum Git {
         func finish() { state.withLock { $0.process = nil } }
     }
 
-    static func run(_ args: [String], in root: URL, limit: Int? = nil, allowDifferences: Bool = false, request: Request? = nil) -> Data? {
+    static func run(_ args: [String], in root: URL, limit: Int? = nil, allowDifferences: Bool = false, revisions: [String] = [], request: Request? = nil) -> Data? {
         guard let tool else { return nil }
         Trace.mark("git " + args.prefix(2).joined(separator: " "))
         let process = Process(), out = Pipe()
@@ -128,12 +128,23 @@ enum Git {
                                "GIT_NO_LAZY_FETCH": "1", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"]
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
+        // Long ref lists can exceed ARG_MAX. Only resolved object IDs go to Git's --stdin.
+        let input = revisions.isEmpty ? nil : Pipe()
+        if let input { process.standardInput = input }
+        else { process.standardInput = FileHandle.nullDevice }
         do {
             if let request { try request.start(process) }
             else { try process.run() }
         } catch { return nil }
         defer { request?.finish() }
+        if let writer = input?.fileHandleForWriting {
+            // Cancellation can close the reader while a large set of tips is still in flight.
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { try? writer.close() }
+                try? writer.write(contentsOf: Data((revisions.joined(separator: "\n") + "\n").utf8))
+            }
+        }
         let stream = out.fileHandleForReading
         var data = Data()
         let maximum = limit ?? (64 << 20)
