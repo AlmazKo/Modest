@@ -234,7 +234,11 @@ import AppKit
             return p
         }()
 
-        init(content: NSViewController) { self.content = content }
+        init(content: NSViewController, animated: Bool = true) {
+            self.content = content
+            super.init()
+            if !animated { panel.animationBehavior = .none }
+        }
 
         var isShown: Bool { panel.isVisible }
         /// A question that waits for its answer stays when the keyboard goes elsewhere (another app comes forward).

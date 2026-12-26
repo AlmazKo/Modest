@@ -62,6 +62,22 @@ final class DirectoryTests: XCTestCase {
         }
     }
 
+    @MainActor func testWorktreeMenuUsesOnlySharedDirectoryComponentsAsHeading() {
+        let paths = ["/projects/app", "/projects/worktrees/topic/app", "/projects/other/app"]
+        let roots = paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        XCTAssertEqual(WorktreeMenu.commonParent(roots).path, "/projects")
+        let other = URL(fileURLWithPath: "/projects-old/app", isDirectory: true)
+        XCTAssertEqual(WorktreeMenu.commonParent(roots + [other]).path, "/")
+    }
+
+    @MainActor func testWorktreeMenuKeepsDistinctParentWhenShorteningAPath() {
+        let title = WorktreeMenu.directoryTitle(["long-directory-name", "worktrees", "topic", "app"],
+                                                 repeated: true, current: false, width: 100)
+        XCTAssertEqual(title.string, "…/topic/app")
+        let main = WorktreeMenu.directoryTitle(["app"], repeated: true, current: true, width: 100)
+        XCTAssertEqual(main.string, "app")
+    }
+
     func testWorktreeListKeepsGitOrderPathsAndFullBranchNames() {
         let fields = ["worktree /Users/dev/My App", "HEAD abcdef0123", "branch refs/heads/release/255", "",
                       "worktree /Users/dev/line\nbreak", "HEAD 9876543210", "branch refs/heads/feature/editor/search", "locked away", "",

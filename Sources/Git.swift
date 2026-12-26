@@ -247,6 +247,11 @@ enum Git {
     }
 
     static func worktrees(root: URL, request: Request? = nil) -> [Checkout] {
+        // A regular checkout without a worktrees directory needs no additional Git process.
+        let git = root.appendingPathComponent(".git")
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: git.path, isDirectory: &directory), directory.boolValue,
+           !FileManager.default.fileExists(atPath: git.appendingPathComponent("worktrees").path) { return [] }
         guard let data = run(["worktree", "list", "--porcelain", "-z"], in: root, request: request) else { return [] }
         return parseWorktrees(data).filter {
             FileManager.default.fileExists(atPath: $0.root.appendingPathComponent(".git").path)

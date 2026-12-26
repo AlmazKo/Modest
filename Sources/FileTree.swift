@@ -73,7 +73,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     /// Debug: which of the sidebar buttons can do nothing here.
     var dimmedButtons: String { [(upButton, "up"), (changesButton, "changes")].filter { !$0.0.isEnabled }.map(\.1).joined(separator: " ") }
     func isStep(_ view: NSView?) -> Bool { view === upButton || view === backButton }
-    private let changesButton = RoundButton(symbol: "plusminus", label: String(localized: .treeChangedFiles), flat: true, weight: .regular, showsHover: false)
+    private let changesButton = RoundButton(icon: FileIcon.changes, label: String(localized: .treeChangedFiles), flat: true, showsHover: false)
     private let emptyNote = NSTextField(labelWithString: String(localized: .treeNoChanges))
     private let searchButton = RoundButton(symbol: "magnifyingglass", label: String(localized: .treeSearchInFolder))
     private let fade = CAGradientLayer()
@@ -84,8 +84,10 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     private let worktreeBadge = NSButton()
     private var worktreeDrop: Popup.Drop?
     private weak var worktreeMenu: WorktreeMenu?
+    private var worktrees: [Git.Checkout]?
     private var menuRequest: Git.Request?
-    private let historyButton = RoundButton(symbol: "clock.arrow.circlepath", label: String(localized: .gitHistory), flat: true, weight: .regular, showsHover: false)
+    private var pendingMenu: (() -> Void)?
+    private let historyButton = RoundButton(icon: FileIcon.history, label: String(localized: .gitHistory), flat: true, showsHover: false)
     private let tools = NSStackView(), gitTools = NSStackView()
     private var islandHeight: NSLayoutConstraint!
     private let scroll = NSScrollView()
@@ -170,13 +172,22 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         if row >= 0, outline.selectedRow != row { quietlySelect(row) }
     }
 
-    var checkout: Git.Checkout? { didSet { if checkout != oldValue { updateReference() } } }
+    var checkout: Git.Checkout? {
+        didSet {
+            if checkout != oldValue {
+                menuRequest?.cancel()
+                menuRequest = nil
+                worktrees = nil
+                updateReference()
+            }
+            if let checkout, menuRequest == nil { refreshWorktrees(checkout) }
+        }
+    }
     var branch: String? { checkout?.name }
     var referenceText: String { review?.reference.title ?? branchLabel.title }
 
     private func updateReference() {
-        menuRequest?.cancel()
-        menuRequest = nil
+        pendingMenu = nil
         worktreeDrop?.close()
         guard isViewLoaded else { return }
         gitBar.isHidden = branch == nil || review != nil
@@ -194,20 +205,36 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         branchLabel.setAccessibilityValue(branch)
     }
 
-    @objc private func showBranchMenu() {
-        guard let checkout, review == nil else { return }
-        if let worktreeDrop { worktreeDrop.close(); return }
-        menuRequest?.cancel()
-        let wasKey = gitBar.window?.isKeyWindow == true
+    // Refresh alongside the branch, not on the critical path of a click.
+    private func refreshWorktrees(_ checkout: Git.Checkout) {
         let request = Git.Request()
         menuRequest = request
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             let entries = Git.worktrees(root: checkout.root, request: request)
             DispatchQueue.main.async { [weak self] in
-                guard let self, menuRequest === request, let window = gitBar.window, !wasKey || window.isKeyWindow,
-                      !gitBar.isHiddenOrHasHiddenAncestor else { return }
+                guard let self, menuRequest === request else { return }
                 menuRequest = nil
-                showWorktrees(entries, checkout: checkout, in: window)
+                worktrees = entries
+                let show = pendingMenu
+                pendingMenu = nil
+                show?()
+            }
+        }
+    }
+
+    @objc private func showBranchMenu() {
+        guard let checkout, review == nil, let window = gitBar.window else { return }
+        Trace.mark("worktrees click")
+        if let worktreeDrop { worktreeDrop.close(); return }
+        if pendingMenu != nil { pendingMenu = nil; return }
+        if let worktrees {
+            showWorktrees(worktrees, checkout: checkout, in: window)
+        } else {
+            let wasKey = window.isKeyWindow
+            pendingMenu = { [weak self, weak window] in
+                guard let self, let worktrees, let window, !wasKey || window.isKeyWindow,
+                      !gitBar.isHiddenOrHasHiddenAncestor else { return }
+                showWorktrees(worktrees, checkout: checkout, in: window)
             }
         }
     }
@@ -220,7 +247,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         let picker = WorktreeMenu(entries: entries, active: active, width: gitBar.bounds.width,
                                   height: min(490, (window.screen?.visibleFrame.height ?? 600) - 80),
                                   changedOnly: changedOnly, canFilter: changesButton.isEnabled)
-        let drop = Popup.Drop(content: picker)
+        let drop = Popup.Drop(content: picker, animated: false)
         worktreeMenu = picker
         worktreeDrop = drop
         drop.onClose = { [weak self] in self?.worktreeDrop = nil }
@@ -242,6 +269,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         }
         drop.show(under: gitBar.bounds, of: gitBar, centered: true, above: true)
         drop.focus(picker.view)
+        Trace.mark("worktrees shown")
     }
 
     private func showFileMenu(_ branch: String) {
@@ -396,7 +424,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         worktreeBadge.target = self
         worktreeBadge.action = #selector(showBranchMenu)
         let chevron = NSImageView()
-        chevron.image = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: nil)
+        chevron.image = FileIcon.chevronUp
         chevron.contentTintColor = .secondaryLabelColor
         chevron.widthAnchor.constraint(equalToConstant: 9).isActive = true
         chevron.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(showBranchMenu)))
@@ -1525,12 +1553,17 @@ final class RoundButton: NSButton {
     private let flat: Bool
     private let showsHover: Bool
 
-    init(symbol: String, label: String, flat: Bool = false, weight: NSFont.Weight = .semibold, showsHover: Bool = true, pointSize: CGFloat? = nil) {
+    convenience init(symbol: String, label: String, flat: Bool = false, weight: NSFont.Weight = .semibold, showsHover: Bool = true, pointSize: CGFloat? = nil) {
+        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize ?? (flat ? 11.5 : 10.5), weight: weight))
+        self.init(icon: icon, label: label, flat: flat, showsHover: showsHover)
+    }
+
+    init(icon: NSImage?, label: String, flat: Bool = false, showsHover: Bool = true) {
         self.flat = flat
         self.showsHover = showsHover
         super.init(frame: .zero)
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize ?? (flat ? 11.5 : 10.5), weight: weight))
+        image = icon
         isBordered = false
         title = ""
         setAccessibilityLabel(label)

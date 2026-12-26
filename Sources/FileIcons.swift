@@ -291,7 +291,6 @@ enum FileIcon {
         return image
     }
 
-    /// A folder: its outline — the tab at the top left, the body under it — and a breath of its colour inside.
     static let branch: NSImage = {
         let icon = NSImage(size: NSSize(width: 12, height: 14), flipped: true) { _ in
             let path = NSBezierPath()
@@ -313,6 +312,45 @@ enum FileIcon {
         return icon
     }()
 
+    static let primaryWorktree = template("Primary working directory") {
+        let outline = rounded([(1.9, 8.8, 0.9), (8, 14, 1.2), (14.1, 8.8, 0.9),
+                               (14.1, 2.2, 1.5), (1.9, 2.2, 1.5)])
+        NSColor.black.withAlphaComponent(0.13).setFill()
+        outline.fill()
+        NSColor.black.set()
+        outline.stroke()
+        line([(6, 2.3), (6, 7), (10, 7), (10, 2.3)])
+    }
+
+    static let commit = template("Commit") {
+        ring(8, 8, 3.6, width: 1.6)
+        line([(1, 8), (4.4, 8)], width: 1.6)
+        line([(11.6, 8), (15, 8)], width: 1.6)
+    }
+
+    static let check = template("Selected") {
+        line([(2.6, 7.6), (6.2, 4), (13.5, 12)])
+    }
+
+    static let history = template("Commit history") {
+        curve { path in
+            path.appendArc(withCenter: p(8.5, 8), radius: 5.9, startAngle: 180, endAngle: -137, clockwise: true)
+        }
+        line([(0.6, 10.1), (2.6, 7.9), (4.8, 10.1)])
+        line([(8.5, 11.5), (8.5, 8), (10.9, 6.4)])
+    }
+
+    static let changes = template("Changed files") {
+        line([(4, 9.5), (12, 9.5)])
+        line([(8, 13.5), (8, 5.5)])
+        line([(4, 2.5), (12, 2.5)])
+    }
+
+    static let chevronUp = template("Expand") {
+        line([(2, 5), (8, 11), (14, 5)], width: 2)
+    }
+
+    /// A folder: its outline — the tab at the top left, the body under it — and a breath of its colour inside.
     static let folder = template("folder") {
         let outline = rounded([(1.6, 13.2, 1.7), (6, 13.2, 0.9), (7.7, 11.3, 0.7), (14.4, 11.3, 1.7), (14.4, 3, 1.7), (1.6, 3, 1.7)])
         NSColor.black.withAlphaComponent(0.13).setFill()
