@@ -2002,8 +2002,8 @@ class TreeHeadTests(AppTestCase):
         renamed = self.commit("Ship [v2]")
         self.fixture("other.txt", "other\n")
         self.commit("Other task")
-        steps = f"open:{self.folder},wait:400,commits,commits:absent,commits:SHIP [v2],wait:550"
-        _, meta = self.launch(steps=steps + ",commits:double:1,wait:500")
+        steps = f"open:{self.folder},wait:branch,commits,commits:absent,commits:SHIP [v2],wait:history"
+        _, meta = self.launch(steps=steps + ",commits:double:1,wait:patch")
         self.assertIn(f"@review {renamed} R new.txt", meta)
         self.assertIn("old.txt → new.txt", meta)
         self.assertIn("@review No text changes", meta)
@@ -2014,8 +2014,8 @@ class TreeHeadTests(AppTestCase):
         data = "".join(f"commit refs/heads/fixture\ncommitter Test <t@example.com> {1600000000+i} +0000\n"
                        f"data 8\nRow {i:04d}\n\n" for i in range(110))
         subprocess.run(["git", "fast-import", "--quiet"], input=data.encode(), cwd=self.folder, check=True)
-        _, meta = self.launch(steps=f"open:{self.folder},wait:400,commits,wait:400,commits:select:2:5,"
-                                    "commits:bottom,wait:400,commits:bottom,wait:300")
+        _, meta = self.launch(steps=f"open:{self.folder},wait:branch,commits,wait:history,commits:select:2:5,"
+                                    "commits:bottom,wait:history,commits:bottom,wait:history")
         rows = [line for line in meta.splitlines() if line.startswith(("@commits -", "@commits *"))]
         self.assertEqual(len(rows), 110)
         self.assertTrue(rows[-1].endswith("Row 0000"))
