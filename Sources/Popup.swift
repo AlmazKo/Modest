@@ -104,6 +104,73 @@ import AppKit
 
         /// Puts the card at `frame`, in screen coordinates.
         func place(_ frame: NSRect) { setFrame(frame.insetBy(dx: -Panel.margin, dy: -Panel.margin), display: true) }
+
+        /// The window extends past the card to draw its shadow. Resize at the visible edge.
+        func enableResizing(minimum: NSSize, onResize: @escaping (NSSize) -> Void) {
+            let border = ResizeBorder(frame: root.bounds)
+            border.autoresizingMask = [.width, .height]
+            border.minimum = minimum
+            border.onResize = onResize
+            root.addSubview(border)
+        }
+
+        private final class ResizeBorder: NSView {
+            typealias Position = NSCursor.FrameResizePosition
+            var minimum = NSSize.zero
+            var onResize: ((NSSize) -> Void)?
+            private var drag: (edge: Position, start: NSPoint, frame: NSRect, screen: NSRect)?
+            private var card: NSRect { bounds.insetBy(dx: Panel.margin, dy: Panel.margin) }
+
+            private var handles: [(Position, NSRect)] {
+                let r = card.insetBy(dx: -6, dy: -6)
+                let edge: CGFloat = 9, corner: CGFloat = 16
+                let x = r.maxX - corner, y = r.maxY - corner
+                return [
+                    (.bottomLeft, NSRect(x: r.minX, y: r.minY, width: corner, height: corner)),
+                    (.bottomRight, NSRect(x: x, y: r.minY, width: corner, height: corner)),
+                    (.topLeft, NSRect(x: r.minX, y: y, width: corner, height: corner)),
+                    (.topRight, NSRect(x: x, y: y, width: corner, height: corner)),
+                    (.left, NSRect(x: r.minX, y: r.minY + corner, width: edge, height: r.height - 2 * corner)),
+                    (.right, NSRect(x: r.maxX - edge, y: r.minY + corner, width: edge, height: r.height - 2 * corner)),
+                    (.bottom, NSRect(x: r.minX + corner, y: r.minY, width: r.width - 2 * corner, height: edge)),
+                    (.top, NSRect(x: r.minX + corner, y: r.maxY - edge, width: r.width - 2 * corner, height: edge))
+                ]
+            }
+
+            override func resetCursorRects() {
+                for (edge, rect) in handles { addCursorRect(rect, cursor: .frameResize(position: edge, directions: .all)) }
+            }
+
+            override func hitTest(_ point: NSPoint) -> NSView? {
+                let local = convert(point, from: superview)
+                return handles.contains { $0.1.contains(local) } ? self : nil
+            }
+
+            override func mouseDown(with event: NSEvent) {
+                guard let window, let screen = window.screen?.visibleFrame else { return }
+                let local = convert(event.locationInWindow, from: nil)
+                guard let edge = handles.first(where: { $0.1.contains(local) })?.0 else { return }
+                drag = (edge, window.convertPoint(toScreen: event.locationInWindow), window.convertToScreen(convert(card, to: nil)), screen)
+            }
+
+            override func mouseDragged(with event: NSEvent) {
+                guard let drag, let panel = window as? Panel else { return }
+                let point = panel.convertPoint(toScreen: event.locationInWindow)
+                let dx = (point.x - drag.start.x).rounded(), dy = (point.y - drag.start.y).rounded()
+                let frame = drag.frame, screen = drag.screen
+                var left = frame.minX, right = frame.maxX, bottom = frame.minY, top = frame.maxY
+                if [.left, .topLeft, .bottomLeft].contains(drag.edge) { left = max(screen.minX, min(left + dx, right - minimum.width)) }
+                if [.right, .topRight, .bottomRight].contains(drag.edge) { right = min(screen.maxX, max(right + dx, left + minimum.width)) }
+                if [.bottom, .bottomLeft, .bottomRight].contains(drag.edge) { bottom = max(screen.minY, min(bottom + dy, top - minimum.height)) }
+                if [.top, .topLeft, .topRight].contains(drag.edge) { top = min(screen.maxY, max(top + dy, bottom + minimum.height)) }
+                panel.place(NSRect(x: left, y: bottom, width: right - left, height: top - bottom))
+            }
+
+            override func mouseUp(with event: NSEvent) {
+                if let drag, card.size != drag.frame.size { onResize?(card.size) }
+                drag = nil
+            }
+        }
     }
 
     /// The clear ground round the card: a press on it is a press outside the popup.

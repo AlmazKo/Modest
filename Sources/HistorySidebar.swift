@@ -14,12 +14,15 @@ import AppKit
     }
 
     private let outline = TreeOutlineView(), scroll = NSScrollView(), field = NSSearchField()
+    private let highlight = CALayer()
+    private let all = NSButton(title: String(localized: .gitAllBranches), target: nil, action: nil)
     private let find = RoundButton(symbol: "magnifyingglass", label: String(localized: .gitRefSearch), flat: true)
     private let closeFind = RoundButton(symbol: "xmark", label: String(localized: .actionCancel), flat: true)
     private var refs = [Git.Reference](), roots = [Item]()
     private var closed = Set<String>(), rebuilding = false
     private var query: String { field.stringValue.trimmingCharacters(in: .whitespaces) }
     private var current = ""
+    var compact = false { didSet { settingsChanged() } }
     var grouped = true { didSet { rebuild() } }
     var colors = [String: Int]() { didSet { restyle() } }
     private lazy var search = TreeSearch<Item>(outline, label: { $0.title }, restyle: { [weak self] in self?.restyle() },
@@ -34,7 +37,7 @@ import AppKit
         }
     }
 
-    private(set) var selection: Git.Reference?
+    private(set) var selection: Git.Reference? { didSet { needsLayout = true } }
     var onSelect: (() -> Void)?
 
     override var isFlipped: Bool { true }
@@ -51,10 +54,24 @@ import AppKit
         outline.onKey = { [weak self] event in
             guard let self else { return false }
             if search.handle(event) { return true }
+            if event.keyCode == 126, outline.selectedRow == 0,
+               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                showAll()
+                return true
+            }
             if event.keyCode == 53 { window?.cancelOperation(nil); return true }
             return false
         }
         outline.onLeave = { [weak self] in self?.search.end() }
+        highlight.cornerRadius = 6
+        layer?.insertSublayer(highlight, at: 0)
+        all.isBordered = false
+        all.alignment = .left
+        all.image = FileIcon.branch
+        all.imagePosition = .imageLeading
+        all.font = outline.treeFont
+        all.target = self
+        all.action = #selector(showAll)
         field.placeholderString = String(localized: .gitRefSearch)
         field.sendsSearchStringImmediately = true
         field.delegate = self
@@ -65,27 +82,35 @@ import AppKit
         closeFind.target = self
         closeFind.action = #selector(toggleFind)
         closeFind.isHidden = true
-        for v in [scroll, field, closeFind, search.popup] { addSubview(v) }
+        for v in [scroll, all, find, field, closeFind, search.popup] { addSubview(v) }
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged), name: Settings.changed, object: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func settingsChanged() {
-        outline.updateMetrics()
+        outline.updateMetrics(compact: compact)
+        all.font = outline.treeFont
         rebuild()
     }
 
     override func layout() {
         super.layout()
         layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.035).cgColor
-        let y: CGFloat = field.isHidden && search.popup.isHidden ? 1 : 35
+        let width = bounds.width
+        let header = NSRect(x: 8, y: 10, width: max(0, width - 16), height: 24)
+        all.frame = NSRect(x: 16, y: 10, width: max(0, width - 51), height: 24)
+        find.frame = NSRect(x: width - 33, y: 11, width: 23, height: 22)
+        highlight.frame = header
+        highlight.backgroundColor = NSColor.labelColor.withAlphaComponent(Popup.isDark(self) ? 0.14 : 0.095).cgColor
+        highlight.isHidden = selection != nil
+        let y: CGFloat = field.isHidden && search.popup.isHidden ? 37 : 70
         if !search.popup.isHidden {
             let width = min(max(0, bounds.width - 24), search.popup.fittingSize.width)
-            search.popup.frame = NSRect(x: floor((bounds.width - width) / 2), y: 9, width: width, height: 24)
+            search.popup.frame = NSRect(x: floor((bounds.width - width) / 2), y: 42, width: width, height: 24)
         }
         scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - y - 5))
-        field.frame = NSRect(x: 8, y: 9, width: max(0, bounds.width - 38), height: 26)
-        closeFind.frame = NSRect(x: bounds.width - 28, y: 11, width: 22, height: 21)
+        field.frame = NSRect(x: 8, y: 42, width: max(0, bounds.width - 38), height: 26)
+        closeFind.frame = NSRect(x: bounds.width - 28, y: 44, width: 22, height: 21)
     }
 
     func install(_ list: [Git.Reference], current: String) {
@@ -97,9 +122,13 @@ import AppKit
         rebuild()
     }
 
+    @objc private func showAll() {
+        select(nil)
+        if outline.numberOfRows > 0 { outline.scrollRowToVisible(0) }
+    }
+
     @objc private func toggleFind() {
         field.isHidden.toggle()
-        find.isHidden = !field.isHidden
         closeFind.isHidden = field.isHidden
         field.stringValue = ""
         needsLayout = true
@@ -161,7 +190,7 @@ import AppKit
         arrange(local)
         for folder in remote.children { arrange(folder) }
         tags.children.reverse()
-        roots = [Item(String(localized: .gitAllBranches), "all")] + ([local] + remote.children + [tags]).filter { !$0.children.isEmpty }
+        roots = ([local] + remote.children + [tags]).filter { !$0.children.isEmpty }
         outline.deselectAll(nil)
         outline.reloadData()
         func show(_ item: Item) {
@@ -231,7 +260,7 @@ import AppKit
 
     func outlineView(_ outlineView: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
         guard let item = item as? Item else { return nil }
-        let cell = outline.fileCell(NSUserInterfaceItemIdentifier(item.key == "all" ? "allBranches" : "branch"), owner: self)
+        let cell = outline.fileCell(NSUserInterfaceItemIdentifier("branch"), owner: self)
         configure(cell, item)
         return cell
     }
@@ -247,7 +276,7 @@ import AppKit
         }
         let checked = item.ref?.kind == .local && item.ref?.name == current
         let found = search.found[ObjectIdentifier(item)] ?? (query.isEmpty ? [] : TreeOutlineView.match(item.title, query) ?? [])
-        cell.configure(item.title, look: look, font: outline.treeFont, marker: checked ? "✓" : "", found: found, accessory: item.key == "all" ? find : nil)
+        cell.configure(item.title, look: look, font: outline.treeFont, marker: checked ? "✓" : "", found: found)
         cell.toolTip = item.ref?.name
     }
 }

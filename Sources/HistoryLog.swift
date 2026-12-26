@@ -44,24 +44,9 @@ extension Git {
         }
     }
 
-    struct HistoryFilter: Sendable {
-        enum Kind: Int, Sendable { case all, merges, nonMerges }
-        var author = "", path = "", kind = Kind.all, firstParent = false
-        var narrowed: Bool { !author.isEmpty || !path.isEmpty || kind != .all }
-        var arguments: [String] {
-            var args = ["--date-order", "--fixed-strings", "--regexp-ignore-case"]
-            if firstParent { args.append("--first-parent") }
-            if kind == .merges { args.append("--merges") }
-            if kind == .nonMerges { args.append("--no-merges") }
-            if !author.isEmpty { args.append("--author=" + author) }
-            return args
-        }
-        var paths: [String] { path.isEmpty ? ["--"] : ["--", ":(literal)" + path] }
-    }
-
     static let historyPage = 100
 
-    static func history(_ root: URL, tips: [String], query: String, filter: HistoryFilter = .init(),
+    static func history(_ root: URL, tips: [String], query: String,
                         skip: Int, limit: Int = historyPage + 1, request: Request? = nil) -> [Commit]? {
         guard !tips.isEmpty else { return [] }
         var args = ["log", "-z", "--format=%H%x00%P%x00%ci%x00%ct%x00%an%x00%s", "--no-color", "--no-show-signature",
@@ -72,25 +57,24 @@ extension Git {
            let id = run(["rev-parse", "--verify", query.lowercased() + "^{commit}"], in: root, request: request)
             .map({ String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines) }),
            id.hasPrefix(query.lowercased()),
-           let index = position(of: id, tips: tips, root: root, filter: filter, request: request) {
-            if !filter.narrowed && !filter.firstParent { positionInLog = index }
+           let index = position(of: id, tips: tips, root: root, request: request) {
+            positionInLog = index
             args += ["--no-walk", id, "--"]
             revisions = []
         } else {
-            args += filter.arguments
+            args += ["--date-order", "--fixed-strings", "--regexp-ignore-case"]
             if !query.isEmpty { args.append("--grep=" + query) }
-            args += ["--stdin"] + filter.paths
+            args += ["--stdin", "--"]
         }
         guard let log = run(args, in: root, revisions: revisions, request: request) else { return nil }
         var records = log.split(separator: 0, omittingEmptySubsequences: false)[...]
         var commits = [Commit]()
-        let unfiltered = query.isEmpty && !filter.narrowed && !filter.firstParent
         while records.count >= 6 {
             let fields = records.prefix(6).map { String(decoding: $0, as: UTF8.self) }
             commits.append(Commit(id: fields[0], parents: fields[1].split(separator: " ").map(String.init),
                                   date: String(fields[2].prefix(10)), time: String(fields[2].dropFirst(11).prefix(5)),
                                   timestamp: Date(timeIntervalSince1970: Double(fields[3]) ?? 0), author: fields[4], subject: fields[5],
-                                  position: unfiltered ? skip + commits.count : positionInLog))
+                                  position: query.isEmpty ? skip + commits.count : positionInLog))
             records = records.dropFirst(6)
         }
         return commits
@@ -103,10 +87,10 @@ extension Git {
         return (row + 1 < page.count ? page[row + 1] : nil, row > 0 ? page[row - 1] : nil)
     }
 
-    private static func position(of id: String, tips: [String], root: URL, filter: HistoryFilter = .init(), request: Request? = nil) -> Int? {
+    private static func position(of id: String, tips: [String], root: URL, request: Request? = nil) -> Int? {
         let target = Data(id.utf8)
         var skip = 0, count = 512
-        while let data = run(["rev-list", "--skip=\(skip)", "-n", String(count)] + filter.arguments + ["--stdin"] + filter.paths,
+        while let data = run(["rev-list", "--skip=\(skip)", "-n", String(count), "--date-order", "--stdin", "--"],
                              in: root, revisions: tips, request: request) {
             if let match = data.range(of: target) { return skip + match.lowerBound / (target.count + 1) }
             if data.count < count * (target.count + 1) { break }

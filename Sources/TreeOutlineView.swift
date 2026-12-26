@@ -43,11 +43,12 @@ final class TreeOutlineView: NSOutlineView {
     private(set) var treeFont = NSFont.systemFont(ofSize: 13)
     private(set) var showsGuides = true
 
-    func updateMetrics() {
-        let size = Settings.treeSize
+    func updateMetrics(compact: Bool = false) {
+        let size = compact ? max(8, Settings.treeSize - 1) : Settings.treeSize
+        indentationPerLevel = compact ? 12 : TreeIcon.indent
         treeFont = .systemFont(ofSize: size)
         showsGuides = Settings.treeGuides
-        let height = ceil(size * 1.2) + CGFloat(Settings.treeSpacing)
+        let height = ceil(size * 1.2) + CGFloat(compact ? min(3, Settings.treeSpacing) : Settings.treeSpacing)
         if rowHeight != height { rowHeight = height }
     }
 

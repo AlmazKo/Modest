@@ -1287,7 +1287,7 @@ final class FileCell: NSTableCellView {
     override func viewDidChangeEffectiveAppearance() { paint() }
 
     /// In-memory rows use the same icon, label, search highlights and trailing mark as files.
-    func configure(_ title: String, look: FileIcon.Look, font: NSFont, marker: String, found: [NSRange], accessory: NSButton?) {
+    func configure(_ title: String, look: FileIcon.Look, font: NSFont, marker: String, found: [NSRange]) {
         name.font = font
         shownName = title
         self.found = found
@@ -1298,13 +1298,7 @@ final class FileCell: NSTableCellView {
         dot.isHidden = true
         beforeMeta.constant = 0
         beforeMark.constant = 0
-        markWidth.constant = accessory?.intrinsicContentSize.width ?? (marker.isEmpty ? 0 : 14)
-        if let accessory, accessory.superview !== self {
-            accessory.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(accessory)
-            NSLayoutConstraint.activate([accessory.trailingAnchor.constraint(equalTo: trailingAnchor),
-                                         accessory.centerYAnchor.constraint(equalTo: centerYAnchor)])
-        }
+        markWidth.constant = marker.isEmpty ? 0 : 14
         paint()
     }
 

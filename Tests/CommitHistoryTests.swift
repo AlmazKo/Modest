@@ -9,12 +9,12 @@ final class CommitHistoryTests: XCTestCase {
     func testMergeAndConvergenceAcrossPageBoundary() {
         var graph = HistoryGraph()
         let merge = commit("merge", "one", "two")
-        graph.append(merge, firstParent: false, filtered: false, labelled: true)
+        graph.append(merge, filtered: false, labelled: true)
         XCTAssertEqual(merge.parent, "one")
         XCTAssertTrue(graph.rows[0].merge)
         XCTAssertEqual(graph.rows[0].outgoing, [0, 1])
         for item in [commit("two", "base"), commit("one", "base"), commit("base")] {
-            graph.append(item, firstParent: false, filtered: false, labelled: false)
+            graph.append(item, filtered: false, labelled: false)
         }
         XCTAssertEqual(graph.rows[1].through, [0])
         XCTAssertEqual(graph.rows[2].outgoing, [graph.rows[3].lane])
@@ -25,18 +25,15 @@ final class CommitHistoryTests: XCTestCase {
 
     func testFilteredResultsDoNotInventParentEdges() {
         var graph = HistoryGraph()
-        graph.append(commit("a", "missing"), firstParent: false, filtered: true, labelled: false)
-        graph.append(commit("b", "c"), firstParent: false, filtered: true, labelled: false)
+        graph.append(commit("a", "missing"), filtered: true, labelled: false)
+        graph.append(commit("b", "c"), filtered: true, labelled: false)
         XCTAssertTrue(graph.rows.allSatisfy { $0.outgoing.isEmpty && !$0.incoming })
-        var first = HistoryGraph()
-        first.append(commit("a", "b", "c"), firstParent: true, filtered: false, labelled: false)
-        XCTAssertEqual(first.rows[0].outgoing, [0])
     }
 
     func testWideHistoryKeepsOverflowMarkersOffActiveLines() throws {
         var graph = HistoryGraph()
         for i in 0...HistoryGraph.maxLanes {
-            graph.append(commit("tip-\(i)", "parent-\(i)"), firstParent: false, filtered: false, labelled: false)
+            graph.append(commit("tip-\(i)", "parent-\(i)"), filtered: false, labelled: false)
         }
         let last = try XCTUnwrap(graph.rows.last)
         XCTAssertEqual(last.lane, graph.width - 1)
@@ -52,41 +49,93 @@ final class CommitHistoryTests: XCTestCase {
         sidebar.install([index, local, remote, tag], current: local.name)
         let scroll = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? NSScrollView }.first)
         let tree = try XCTUnwrap(scroll.documentView as? TreeOutlineView)
-        XCTAssertEqual(tree.numberOfRows, 9)
-        XCTAssertEqual(tree.level(forRow: 4), 3)
+        XCTAssertEqual(tree.numberOfRows, 8)
+        XCTAssertEqual(tree.level(forRow: 3), 3)
         XCTAssertEqual(tree.indentationPerLevel, TreeIcon.indent)
         XCTAssertEqual(tree.rowHeight, ceil(Settings.treeSize * 1.2) + CGFloat(Settings.treeSpacing))
-        let feature = try XCTUnwrap(tree.item(atRow: 2))
-        tree.selectRowIndexes([2], byExtendingSelection: false)
+        let feature = try XCTUnwrap(tree.item(atRow: 1))
+        tree.selectRowIndexes([1], byExtendingSelection: false)
         tree.onReturn?()
         XCTAssertFalse(tree.isItemExpanded(feature))
-        XCTAssertEqual(tree.numberOfRows, 6)
+        XCTAssertEqual(tree.numberOfRows, 5)
         XCTAssertNil(sidebar.selection)
         tree.onReturn?()
         XCTAssertTrue(tree.isItemExpanded(feature))
         var changes = 0
         sidebar.onSelect = { changes += 1 }
-        tree.selectRowIndexes([4], byExtendingSelection: false)
+        tree.selectRowIndexes([3], byExtendingSelection: false)
         XCTAssertEqual(sidebar.selection, local)
         XCTAssertEqual(changes, 1)
         sidebar.select(remote)
         XCTAssertEqual(sidebar.selection, remote)
         XCTAssertGreaterThan(tree.selectedRow, 0)
         sidebar.grouped = false
-        XCTAssertEqual(tree.numberOfRows, 8)
-        XCTAssertEqual(tree.selectedRow, 5)
+        XCTAssertEqual(tree.numberOfRows, 7)
+        XCTAssertEqual(tree.selectedRow, 4)
         XCTAssertEqual(changes, 2)
         let search = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? NSSearchField }.first)
         search.stringValue = "origin/feature"
         sidebar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
-        XCTAssertEqual(tree.numberOfRows, 3)
-        XCTAssertEqual(tree.selectedRow, 2)
+        XCTAssertEqual(tree.numberOfRows, 2)
+        XCTAssertEqual(tree.selectedRow, 1)
         search.stringValue = ""
         sidebar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
-        XCTAssertEqual(tree.selectedRow, 5)
-        tree.selectRowIndexes([0], byExtendingSelection: false)
+        XCTAssertEqual(tree.selectedRow, 4)
+        let all = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? NSButton }.first { $0.title == String(localized: .gitAllBranches) })
+        all.performClick(nil)
         XCTAssertNil(sidebar.selection)
+        XCTAssertEqual(tree.selectedRow, -1)
         XCTAssertEqual(changes, 3)
+    }
+
+    @MainActor func testPinnedControlsStayAboveCompactTree() throws {
+        let sidebar = HistorySidebar(frame: NSRect(x: 0, y: 0, width: 180, height: 240))
+        let refs = (0..<80).map { Git.Reference(kind: .local, name: "work/branch-\($0)", id: String($0)) }
+        sidebar.install(refs, current: refs[0].name)
+        sidebar.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(sidebar.subviews.compactMap { $0 as? NSScrollView }.first)
+        let tree = try XCTUnwrap(scroll.documentView as? TreeOutlineView)
+        let height = tree.rowHeight
+        sidebar.compact = true
+        sidebar.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(tree.indentationPerLevel, TreeIcon.indent)
+        XCTAssertLessThanOrEqual(tree.rowHeight, height)
+        let controls = sidebar.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+        XCTAssertEqual(controls.count, 2)
+        let frames = controls.map(\.frame)
+        tree.scrollRowToVisible(tree.numberOfRows - 1)
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
+        XCTAssertEqual(controls.map(\.frame), frames)
+        XCTAssertTrue(controls.allSatisfy { $0.frame.midY < scroll.frame.minY })
+    }
+
+    @MainActor func testShortCommitDate() {
+        XCTAssertEqual(CommitHistory.shortDate("2026-03-07", year: false), "07.03")
+        XCTAssertEqual(CommitHistory.shortDate("2025-12-31", year: true), "31.12.25")
+    }
+
+    @MainActor func testPopupDragUsesCardCornerAndRespectsMinimum() throws {
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+        let panel = Popup.Panel(size: NSSize(width: 450, height: 290))
+        panel.content = NSView()
+        panel.place(NSRect(x: screen.midX - 225, y: screen.midY - 145, width: 450, height: 290))
+        var saved: NSSize?
+        panel.enableResizing(minimum: NSSize(width: 360, height: 216)) { saved = $0 }
+        let root = try XCTUnwrap(panel.contentView)
+        let card = try XCTUnwrap(panel.content)
+        let edge = card.convert(NSPoint(x: card.bounds.maxX, y: 0), to: root)
+        let handle = try XCTUnwrap(root.hitTest(edge))
+        XCTAssertFalse(handle === root.hitTest(NSPoint(x: root.bounds.midX, y: root.bounds.midY)))
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                            windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        try handle.mouseDown(with: mouse(.leftMouseDown, edge))
+        try handle.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: edge.x + 56, y: edge.y - 42)))
+        XCTAssertEqual(card.bounds.size, NSSize(width: 506, height: 332))
+        try handle.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: edge.x - 260, y: edge.y + 250)))
+        try handle.mouseUp(with: mouse(.leftMouseUp, edge))
+        XCTAssertEqual(saved, NSSize(width: 360, height: 216))
     }
 
     @MainActor func testBranchSpeedSearchUsesVisibleTreeRows() throws {
@@ -110,5 +159,9 @@ final class CommitHistoryTests: XCTestCase {
         try press("\u{1B}", 53)
         XCTAssertTrue(popup.isHidden)
         XCTAssertEqual(sidebar.selection, local)
+        tree.selectRowIndexes([0], byExtendingSelection: false)
+        try press("\u{F700}", 126)
+        XCTAssertNil(sidebar.selection)
+        XCTAssertEqual(tree.selectedRow, -1)
     }
 }

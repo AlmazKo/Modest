@@ -23,7 +23,7 @@ struct HistoryGraph {
         return lane
     }
 
-    mutating func append(_ commit: Git.Commit, firstParent: Bool, filtered: Bool, labelled: Bool) {
+    mutating func append(_ commit: Git.Commit, filtered: Bool, labelled: Bool) {
         let incoming = pending[commit.id] != nil
         let lane = reserve(commit.id)
         let through = lanes.indices.prefix(Self.maxLanes).filter { $0 != lane && lanes[$0] != nil }
@@ -31,7 +31,7 @@ struct HistoryGraph {
         lanes[lane] = nil
         var outgoing = [Int]()
         if !filtered {
-            for parent in commit.parents.prefix(firstParent ? 1 : commit.parents.count) {
+            for parent in commit.parents {
                 if outgoing.isEmpty, pending[parent] == nil {
                     lanes[lane] = parent
                     pending[parent] = lane
@@ -103,7 +103,7 @@ final class CommitCell: NSTableCellView {
     private let badge = RefBadge()
     private var graph: HistoryGraph.Row?
     private var isHead = false
-    private var laneCount = 0
+    private var laneCount = 0, compact = false
 
     init() {
         super.init(frame: .zero)
@@ -123,16 +123,17 @@ final class CommitCell: NSTableCellView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ row: HistoryGraph.Row, lanes: Int, head: Bool, refs: [Git.Reference]) {
+    func configure(_ row: HistoryGraph.Row, lanes: Int, compact: Bool, head: Bool, refs: [Git.Reference]) {
         graph = lanes > 0 ? row : nil
         laneCount = lanes
+        self.compact = compact
         isHead = head
         badge.configure(refs, lane: row.lane)
         needsLayout = true
         needsDisplay = true
     }
 
-    private var spacing: CGFloat { bounds.width < 460 ? 9 : 12 }
+    private var spacing: CGFloat { compact ? 8 : bounds.width < 460 ? 9 : 12 }
 
     override func layout() {
         super.layout()
@@ -145,7 +146,7 @@ final class CommitCell: NSTableCellView {
         side.frame = NSRect(x: w - end - 16, y: y, width: end, height: 16)
         detail.frame = NSRect(x: side.frame.minX - author - 8, y: y, width: author, height: 15)
         let available = max(0, detail.frame.minX - 6 - x - hash)
-        let badgeWidth = available < 125 ? 0 : min(badge.preferredWidth, floor(available * 0.38))
+        let badgeWidth = available < 125 ? 0 : min(badge.preferredWidth, floor(available * 0.38), floor(w * 0.16))
         badge.isHidden = badgeWidth == 0
         badge.frame = NSRect(x: x + hash, y: bounds.midY - 8.5, width: badgeWidth, height: 17)
         let inset = badgeWidth > 0 ? badgeWidth + 6 : 0
@@ -165,7 +166,7 @@ final class CommitCell: NSTableCellView {
             path.curve(to: NSPoint(x: x(to), y: end), controlPoint1: NSPoint(x: x(from), y: (y + end) / 2),
                        controlPoint2: NSPoint(x: x(to), y: (y + end) / 2))
             HistoryGraph.color(color).setStroke()
-            path.lineWidth = 1.65
+            path.lineWidth = compact ? 1.4 : 1.65
             path.stroke()
         }
         for i in graph.through { line(i, i, top, bottom, i) }
@@ -179,9 +180,9 @@ final class CommitCell: NSTableCellView {
             NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)).fill()
         }
         if graph.merge || isHead {
-            dot(5, color)
-            dot(3.3, Popup.page(for: self))
-            if isHead { dot(1.9, color) }
-        } else { dot(3.6, color) }
+            dot(compact ? 4 : 5, color)
+            dot(compact ? 2.7 : 3.3, Popup.page(for: self))
+            if isHead { dot(compact ? 1.5 : 1.9, color) }
+        } else { dot(compact ? 3 : 3.6, color) }
     }
 }

@@ -53,19 +53,19 @@ final class CommitList: NSTableView {
         override func layout() { super.layout(); arrange?() }
     }
 
-    private let panel = Popup.Panel(size: NSSize(width: 782, height: 428))
+    private static let initialSize = NSSize(width: 782, height: 428)
+    private static let minimumSize = NSSize(width: 360, height: 216)
+    private let panel = Popup.Panel(size: CommitHistory.initialSize)
     private let body = Body(), sidebar = HistorySidebar(), divider = NSBox(), rule = NSBox()
     private let field = NSSearchField(), table = CommitList(), status = NSTextField(labelWithString: "")
     private let hashLabel = NSTextField(labelWithString: ""), scope = NSTextField(labelWithString: "")
     private let sideButton = RoundButton(symbol: "sidebar.left", label: String(localized: .gitBranches), flat: true)
-    private let filtersButton = RoundButton(symbol: "line.3.horizontal.decrease", label: String(localized: .gitFilters), flat: true)
     private let columnsButton = RoundButton(symbol: "slider.horizontal.3", label: String(localized: .gitColumns))
-    private let author = NSSearchField(), path = NSSearchField(), kind = NSPopUpButton(), first = NSButton(checkboxWithTitle: String(localized: .gitFirstParent), target: nil, action: nil)
-    private let clear = RoundButton(symbol: "xmark.circle", label: String(localized: .gitResetFilters), flat: true)
     private let spinner = NSProgressIndicator()
     private lazy var scroll = table.scrollView(self)
     private let review = NSButton(title: String(localized: .gitReview), target: nil, action: nil)
-    private var hasMore = false, showFilters = false
+    private var hasMore = false, showYear = false
+    private let currentYear = String(Calendar(identifier: .gregorian).component(.year, from: Date()))
     private enum Column: String, CaseIterable {
         case hash, author, date, time
         var title: String {
@@ -99,9 +99,13 @@ final class CommitList: NSTableView {
         super.init()
         panel.delegate = self
         panel.content = body
+        panel.enableResizing(minimum: Self.minimumSize) { size in
+            UserDefaults.standard.set(NSStringFromSize(size), forKey: "commitHistorySize")
+        }
         panel.title = String(localized: .gitHistory)
         panel.onCancel = { [weak self] in self?.close() }
         body.arrange = { [weak self] in self?.arrange() }
+        sidebar.compact = !UserDefaults.standard.bool(forKey: "regularCommitTree")
         sidebar.grouped = !UserDefaults.standard.bool(forKey: "flatCommitBranches")
         sidebar.onSelect = { [weak self] in self?.chooseScope() }
         scope.stringValue = String(localized: .gitAllBranches)
@@ -115,19 +119,8 @@ final class CommitList: NSTableView {
         status.font = .systemFont(ofSize: 11.5)
         status.textColor = .secondaryLabelColor
         field.placeholderString = String(localized: .gitSearch)
-        author.placeholderString = String(localized: .gitAuthor)
-        path.placeholderString = String(localized: .gitPath)
-        for f in [field, author, path] {
-            f.delegate = self
-            f.sendsSearchStringImmediately = true
-        }
-        kind.addItems(withTitles: [String(localized: .gitAllCommits), String(localized: .gitMerges), String(localized: .gitNonMerges)])
-        kind.controlSize = .small
-        first.controlSize = .small
-        for button in [kind, first, clear] {
-            button.target = self
-            button.action = #selector(changeFilter(_:))
-        }
+        field.delegate = self
+        field.sendsSearchStringImmediately = true
         table.allowsMultipleSelection = true
         table.allowsTypeSelect = false
         table.target = self
@@ -140,12 +133,8 @@ final class CommitList: NSTableView {
         rule.boxType = .separator
         columnsButton.toolTip = String(localized: .gitColumns)
         sideButton.toolTip = String(localized: .gitBranches)
-        filtersButton.toolTip = String(localized: .gitFilters)
-        clear.toolTip = String(localized: .gitResetFilters)
         sideButton.target = self
         sideButton.action = #selector(toggleSidebar)
-        filtersButton.target = self
-        filtersButton.action = #selector(toggleFilters)
         columnsButton.target = self
         columnsButton.action = #selector(showColumns)
         spinner.style = .spinning
@@ -154,37 +143,31 @@ final class CommitList: NSTableView {
         review.keyEquivalent = "\r"
         review.target = self
         review.action = #selector(accept)
-        for view in [scroll, sidebar, divider, sideButton, scope, field, filtersButton, columnsButton, author, path, kind, first, clear,
+        for view in [scroll, sidebar, divider, sideButton, scope, field, columnsButton,
                      rule, status, hashLabel, spinner, review] as [NSView] {
             body.addSubview(view)
         }
     }
 
+    private var narrow = false
     private func arrange() {
         let w = body.bounds.width, h = body.bounds.height
-        let x: CGFloat = sidebar.isHidden ? 0 : min(182, floor(w * 0.32))
+        if narrow != (w < 570) {
+            narrow = w < 570
+            sidebar.isHidden = narrow || UserDefaults.standard.bool(forKey: "hideCommitSidebar")
+        }
+        let x: CGFloat = sidebar.isHidden ? 0 : min(280, max(182, floor(w * 0.23)), max(146, floor(w * 0.32)))
         let width = w - x
         sidebar.frame = NSRect(x: 0, y: 0, width: x, height: h)
         divider.frame = NSRect(x: x - 1, y: 0, width: 1, height: h)
         divider.isHidden = sidebar.isHidden
         sideButton.frame = NSRect(x: x + 7, y: 11, width: 24, height: 22)
         scope.isHidden = !sidebar.isHidden
-        let labelWidth: CGFloat = sidebar.isHidden ? min(152, ceil(scope.intrinsicContentSize.width) + 10, width * 0.26) : 0
+        let labelWidth: CGFloat = sidebar.isHidden ? min(152, ceil(scope.intrinsicContentSize.width) + 14, width * 0.26) : 0
         scope.frame = NSRect(x: x + 35, y: 14, width: max(0, labelWidth - 7), height: 17)
-        field.frame = NSRect(x: x + 35 + labelWidth, y: 9, width: max(60, width - labelWidth - 101), height: 26)
-        filtersButton.frame = NSRect(x: w - 61, y: 11, width: 24, height: 22)
+        field.frame = NSRect(x: x + 35 + labelWidth, y: 9, width: max(60, width - labelWidth - 74), height: 26)
         columnsButton.frame = NSRect(x: w - 32, y: 12, width: 21, height: 21)
-        let wrap = width < 545
-        let inputs = wrap ? width - 27 : width - 278
-        let split = floor(inputs * 0.4)
-        author.frame = NSRect(x: x + 10, y: 41, width: split, height: 24)
-        path.frame = NSRect(x: x + 17 + split, y: 41, width: inputs - split, height: 24)
-        let fx = wrap ? x + 10 : w - 254, fy: CGFloat = wrap ? 69 : 42
-        kind.frame = NSRect(x: fx, y: fy, width: 104, height: 23)
-        first.frame = NSRect(x: fx + 109, y: fy + 2, width: 111, height: 20)
-        clear.frame = NSRect(x: w - 33, y: fy, width: 23, height: 22)
-        for v in [author, path, kind, first, clear] as [NSView] { v.isHidden = !showFilters }
-        let top: CGFloat = showFilters ? fy + 28 : 43
+        let top: CGFloat = 43
         scroll.frame = NSRect(x: x, y: top, width: width, height: max(0, h - top - 42))
         rule.frame = NSRect(x: x, y: h - 42, width: width, height: 1)
         review.frame = NSRect(x: w - 87, y: h - 37, width: 80, height: 32)
@@ -196,9 +179,17 @@ final class CommitList: NSTableView {
     }
 
     func show(over window: NSWindow) {
-        let width = min(782, max(360, window.frame.width - 64)), height = min(428, max(216, window.frame.height - 112))
-        sidebar.isHidden = width < 570 || UserDefaults.standard.bool(forKey: "hideCommitSidebar")
-        panel.place(NSRect(x: window.frame.midX - width / 2, y: window.frame.maxY - height - 76, width: width, height: height))
+        let visible = window.screen?.visibleFrame ?? window.frame
+        let saved = UserDefaults.standard.string(forKey: "commitHistorySize").map(NSSizeFromString)
+        let preferred = saved ?? NSSize(width: min(Self.initialSize.width, window.frame.width - 64),
+                                        height: min(Self.initialSize.height, window.frame.height - 112))
+        let width = min(visible.width, max(Self.minimumSize.width, preferred.width))
+        let height = min(visible.height, max(Self.minimumSize.height, preferred.height))
+        let left = max(visible.minX, min(window.frame.midX - width / 2, visible.maxX - width))
+        let bottom = max(visible.minY, min(window.frame.maxY - height - 76, visible.maxY - height))
+        narrow = width < 570
+        sidebar.isHidden = narrow || UserDefaults.standard.bool(forKey: "hideCommitSidebar")
+        panel.place(NSRect(x: left.rounded(), y: bottom.rounded(), width: width, height: height))
         window.addChildWindow(panel, ordered: .above)
         panel.tint(like: field)
         panel.makeKeyAndOrderFront(nil)
@@ -228,34 +219,9 @@ final class CommitList: NSTableView {
     private func chooseScope() {
         scope.stringValue = sidebar.selection?.name ?? String(localized: .gitAllBranches)
         scope.toolTip = scope.stringValue
-        if body.bounds.width < 570 {
+        if narrow {
             sidebar.isHidden = true
             panel.makeFirstResponder(field)
-        }
-        search()
-    }
-
-    @objc private func toggleFilters() {
-        showFilters.toggle()
-        filtersButton.on = showFilters || filter.narrowed || filter.firstParent
-        body.needsLayout = true
-        body.layoutSubtreeIfNeeded()
-        panel.makeFirstResponder(showFilters ? author : field)
-    }
-
-    private var filter: Git.HistoryFilter {
-        Git.HistoryFilter(author: author.stringValue.trimmingCharacters(in: .whitespaces),
-                          path: path.stringValue.trimmingCharacters(in: .whitespaces),
-                          kind: .init(rawValue: kind.indexOfSelectedItem) ?? .all, firstParent: first.state == .on)
-    }
-
-    @objc private func changeFilter(_ sender: NSButton) {
-        if sender === clear {
-            author.stringValue = ""
-            path.stringValue = ""
-            kind.selectItem(at: 0)
-            first.state = .off
-            toggleFilters()
         }
         search()
     }
@@ -280,7 +246,7 @@ final class CommitList: NSTableView {
     @objc private func showColumns() {
         let menu = NSMenu()
         for (index, option) in [(String(localized: .gitGroupBranches), sidebar.grouped), (String(localized: .gitGraph), showGraph),
-                                (String(localized: .gitLabels), showRefs)].enumerated() {
+                                (String(localized: .gitLabels), showRefs), (String(localized: .gitCompactTree), sidebar.compact)].enumerated() {
             let item = menu.addItem(withTitle: option.0, action: #selector(toggleDisplay(_:)), keyEquivalent: "")
             item.tag = index
             item.target = self
@@ -304,9 +270,12 @@ final class CommitList: NSTableView {
         case 1:
             showGraph.toggle()
             UserDefaults.standard.set(!showGraph, forKey: "hideCommitGraph")
-        default:
+        case 2:
             showRefs.toggle()
             UserDefaults.standard.set(!showRefs, forKey: "hideCommitLabels")
+        default:
+            sidebar.compact.toggle()
+            UserDefaults.standard.set(!sidebar.compact, forKey: "regularCommitTree")
         }
         table.refreshVisibleRows()
     }
@@ -328,7 +297,7 @@ final class CommitList: NSTableView {
         request?.cancel()
         let ticket = Git.Request()
         request = ticket
-        let query = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), filter = filter
+        let query = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         loading = true
         hasMore = false
         if !moreRows {
@@ -336,6 +305,7 @@ final class CommitList: NSTableView {
             countRequest = nil
             commits = []
             graph = HistoryGraph()
+            showYear = false
             table.deselectAll(nil)
             table.reloadData()
             hashLabel.stringValue = ""
@@ -345,13 +315,13 @@ final class CommitList: NSTableView {
         let skip = commits.count
         body.needsLayout = true
         spinner.startAnimation(nil)
-        let delay = skip == 0 && (!query.isEmpty || filter.narrowed) ? 0.15 : 0
+        let delay = skip == 0 && !query.isEmpty ? 0.15 : 0
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, ticket === request else { return }
             Self.searches.async { [weak self, root, references, selection = sidebar.selection] in
                 let snapshot = references ?? Git.HistoryRefs(root: root, request: ticket)
                 let page = snapshot.flatMap { refs in
-                    Git.history(root, tips: selection.map { [$0.id] } ?? refs.tips, query: query, filter: filter, skip: skip, request: ticket)
+                    Git.history(root, tips: selection.map { [$0.id] } ?? refs.tips, query: query, skip: skip, request: ticket)
                 }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, ticket === request else { return }
@@ -366,16 +336,16 @@ final class CommitList: NSTableView {
                         status.stringValue = String(localized: .gitHistoryFailed)
                         return
                     }
-                    let priorWidth = graph.width
+                    let priorWidth = graph.width, priorYear = showYear
                     for commit in page.prefix(Git.historyPage) {
-                        graph.append(commit, firstParent: filter.firstParent, filtered: filter.narrowed || !query.isEmpty,
-                                     labelled: snapshot.labels[commit.id] != nil)
+                        if !commit.date.hasPrefix(currentYear) { showYear = true }
+                        graph.append(commit, filtered: !query.isEmpty, labelled: snapshot.labels[commit.id] != nil)
                         commits.append(commit)
                     }
-                    if !filter.narrowed && query.isEmpty { sidebar.colors = graph.colors }
+                    if query.isEmpty { sidebar.colors = graph.colors }
                     hasMore = page.count > Git.historyPage
                     table.noteNumberOfRowsChanged()
-                    if skip > 0, graph.width != priorWidth {
+                    if skip > 0, graph.width != priorWidth || showYear != priorYear {
                         table.refreshVisibleRows()
                     }
                     if commits.isEmpty {
@@ -424,6 +394,13 @@ final class CommitList: NSTableView {
         }
     }
 
+    // Use Git's recorded day, even when the viewer is in another time zone.
+    static func shortDate(_ iso: String, year: Bool) -> String {
+        let parts = iso.split(separator: "-")
+        guard parts.count == 3 else { return iso }
+        return "\(parts[2]).\(parts[1])" + (year ? "." + parts[0].suffix(2) : "")
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { commits.count }
     func tableViewSelectionDidChange(_ notification: Notification) { updateSelection() }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -436,12 +413,12 @@ final class CommitList: NSTableView {
         cell.code.stringValue = columns.contains(.hash) ? commit.short : ""
         cell.name.stringValue = commit.subject
         cell.detail.stringValue = columns.contains(.author) ? commit.author : ""
-        cell.side.stringValue = [columns.contains(.date) ? commit.date : nil, columns.contains(.time) ? commit.time : nil]
-            .compactMap { $0 }.joined(separator: "  ")
+        cell.side.stringValue = [columns.contains(.date) ? Self.shortDate(commit.date, year: showYear) : nil, columns.contains(.time) ? commit.time : nil]
+            .compactMap { $0 }.joined(separator: " ")
         let refs = references?.labels[commit.id] ?? []
         let visible = refs.filter { $0.kind != .remote || $0 == sidebar.selection }
             .sorted { $0 == sidebar.selection && $1 != sidebar.selection }
-        cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0, head: references?.head == commit.id, refs: showRefs ? visible : [])
+        cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0, compact: sidebar.compact, head: references?.head == commit.id, refs: showRefs ? visible : [])
         cell.toolTip = ([commit.subject, commit.author + "  " + commit.date + " " + commit.time, commit.id] + refs.map(\.name)).joined(separator: "\n")
         return cell
     }
@@ -460,14 +437,10 @@ final class CommitList: NSTableView {
     }
     func debug(_ step: String) {
         if step == "review" { review.performClick(nil) }
-        else if step == "filters" { toggleFilters() }
         else if step.hasPrefix("ref:") {
             let name = String(step.dropFirst(4))
             if let ref = references?.refs.first(where: { $0.name == name }) { sidebar.select(ref) }
-        } else if step.hasPrefix("author:") { author.stringValue = String(step.dropFirst(7)); search() }
-        else if step.hasPrefix("path:") { path.stringValue = String(step.dropFirst(5)); search() }
-        else if step == "first-parent" { first.performClick(nil) }
-        else if step == "merges" { kind.selectItem(at: 1); search() }
+        }
         else if step.hasPrefix("double:"), let row = Int(step.dropFirst(7)), commits.indices.contains(row - 1) {
             let frame = table.rect(ofRow: row - 1)
             let point = table.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)

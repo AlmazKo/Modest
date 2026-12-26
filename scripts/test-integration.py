@@ -1969,7 +1969,7 @@ class TreeHeadTests(AppTestCase):
         self.assertEqual(self.git("status", "--porcelain"), before)
         self.assertEqual((self.folder / "other.txt").read_text(), "uncommitted\n")
 
-    def test_history_filters_include_merge_parents_and_literal_paths(self):
+    def test_history_search_finds_merged_commits_by_message_or_hash(self):
         self.git("init", "-q", "-b", "fixture")
         start = self.commit("Root")
         self.git("switch", "-qc", "fix/search")
@@ -1982,16 +1982,16 @@ class TreeHeadTests(AppTestCase):
         self.commit("Other")
         self.git("merge", "-q", "--no-ff", "fix/search", "-m", "Merge search")
         steps = f"open:{self.folder},wait:branch,commits,wait:history,commits:ref:fixture,wait:history"
-        _, state = self.launch(steps=steps + ",commits:merges,wait:history")
+        _, state = self.launch(steps=steps)
         self.assertIn("Merge search", state)
-        self.assertNotIn(f"{side} Handle spaces", state)
-        self.assertNotIn(f"{start} Root", state)
-        _, state = self.launch(steps=steps + ",commits:first-parent,wait:history")
         self.assertIn(f"{start} Root", state)
-        self.assertNotIn(f"{side} Handle spaces", state)
-        _, state = self.launch(steps=steps + ",commits:author:mia,commits:path:Editor/[query].swift,wait:history")
-        self.assertIn(f"@commits * {side} Handle spaces", state)
-        self.assertNotIn("Merge search", state)
+        self.assertIn(f"{side} Handle spaces", state)
+        for query in ("HANDLE spaces", side):
+            with self.subTest(query=query):
+                _, state = self.launch(steps=steps + f",commits:{query},wait:history")
+                self.assertIn(f"@commits * {side} Handle spaces", state)
+                self.assertNotIn(f"{start} Root", state)
+                self.assertNotIn("Merge search", state)
 
     def test_history_message_search_and_double_click(self):
         self.git("init", "-q", "-b", "fixture")

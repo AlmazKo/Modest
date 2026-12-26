@@ -1641,79 +1641,13 @@
           }
         }
       },
-      "git.filters": {
+      "git.compactTree": {
         "extractionState": "manual",
         "localizations": {
           "en": {
             "stringUnit": {
               "state": "translated",
-              "value": "Filter history"
-            }
-          }
-        }
-      },
-      "git.firstParent": {
-        "extractionState": "manual",
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "First parent only"
-            }
-          }
-        }
-      },
-      "git.merges": {
-        "extractionState": "manual",
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Merges"
-            }
-          }
-        }
-      },
-      "git.nonMerges": {
-        "extractionState": "manual",
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Non-merges"
-            }
-          }
-        }
-      },
-      "git.allCommits": {
-        "extractionState": "manual",
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "All commits"
-            }
-          }
-        }
-      },
-      "git.path": {
-        "extractionState": "manual",
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "File or folder"
-            }
-          }
-        }
-      },
-      "git.resetFilters": {
-        "extractionState": "manual",
-        "localizations": {
-          "en": {
-            "stringUnit": {
-              "state": "translated",
-              "value": "Clear filters"
+              "value": "Compact tree and graph"
             }
           }
         }
