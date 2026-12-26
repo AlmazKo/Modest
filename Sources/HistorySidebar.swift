@@ -22,6 +22,7 @@ import AppKit
     private var closed = Set<String>(), rebuilding = false
     private var query: String { field.stringValue.trimmingCharacters(in: .whitespaces) }
     private var current = ""
+    private var primary: Git.Reference?
     var compact = false { didSet { settingsChanged() } }
     var grouped = true { didSet { rebuild() } }
     var colors = [String: Int]() { didSet { restyle() } }
@@ -113,8 +114,9 @@ import AppKit
         closeFind.frame = NSRect(x: bounds.width - 28, y: 44, width: 22, height: 21)
     }
 
-    func install(_ list: [Git.Reference], current: String) {
+    func install(_ list: [Git.Reference], current: String, primary: Git.Reference? = nil) {
         self.current = current
+        self.primary = primary
         refs = list
         for ref in list where ref.kind == .remote {
             if let remote = ref.name.split(separator: "/").first { closed.insert("remote/" + remote) }
@@ -174,6 +176,7 @@ import AppKit
         let compact = Settings.treeCompactFolders
         func arrange(_ parent: Item) {
             parent.children.sort {
+                if let primary, ($0.ref == primary) != ($1.ref == primary) { return $0.ref == primary }
                 if $0.children.isEmpty != $1.children.isEmpty { return !$0.children.isEmpty }
                 return $0.title.localizedStandardCompare($1.title) == .orderedAscending
             }
@@ -266,17 +269,20 @@ import AppKit
     }
 
     private func configure(_ cell: FileCell, _ item: Item) {
+        let pinned = primary != nil && item.ref == primary
         let look: FileIcon.Look
         if !item.children.isEmpty { look = .init(image: FileIcon.folder, tint: FileIcon.folderTint) }
         else if item.ref?.kind == .tag, let tag = NSImage(systemSymbolName: "tag", accessibilityDescription: nil) {
             look = .init(image: tag, tint: HistoryGraph.tagColor)
         } else {
-            let color = item.ref.flatMap { colors[$0.id] }.map(HistoryGraph.color)
+            let color = pinned ? HistoryGraph.color(0) : item.ref.flatMap { colors[$0.id] }.map(HistoryGraph.color)
             look = .init(image: FileIcon.branch, tint: color ?? .secondaryLabelColor)
         }
-        let checked = item.ref?.kind == .local && item.ref?.name == current
+        let active = item.ref?.kind == .local && item.ref?.name == current
+        let font = active ? NSFont.boldSystemFont(ofSize: outline.treeFont.pointSize) : outline.treeFont
         let found = search.found[ObjectIdentifier(item)] ?? (query.isEmpty ? [] : TreeOutlineView.match(item.title, query) ?? [])
-        cell.configure(item.title, look: look, font: outline.treeFont, marker: checked ? "✓" : "", found: found)
+        let color = pinned ? GitColors.adaptive(0x385F8A, 0x98BFE9) : NSColor.labelColor
+        cell.configure(item.title, look: look, font: font, color: color, found: found)
         cell.toolTip = item.ref?.name
     }
 }

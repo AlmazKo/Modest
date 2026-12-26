@@ -3,6 +3,53 @@ import AppKit
 final class CommitList: NSTableView {
     var onOpen: (() -> Void)?, onCancel: (() -> Void)?
 
+    private var tracking: NSTrackingArea?
+    private(set) var focus: HistoryGraph.Track? {
+        didSet {
+            guard focus != oldValue else { return }
+            enumerateAvailableRowViews { view, _ in
+                (view.view(atColumn: 0) as? CommitCell)?.focus = self.focus
+            }
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    func clearFocus() { focus = nil }
+
+    func hover(at point: NSPoint) {
+        let index = row(at: point)
+        guard index >= 0, let cell = view(atColumn: 0, row: index, makeIfNecessary: false) as? CommitCell else {
+            clearFocus()
+            return
+        }
+        focus = cell.hitGraph(cell.convert(point, from: self))
+    }
+
+    @objc func jump(_ sender: NSButton) {
+        let target = sender.tag
+        guard target >= 0, target < numberOfRows else { return }
+        clearFocus()
+        window?.makeFirstResponder(self)
+        selectRowIndexes([target], byExtendingSelection: false)
+        scrollRowToVisible(target)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        hover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hover(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseExited(with event: NSEvent) { clearFocus(); super.mouseExited(with: event) }
+
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 53: onCancel?()
@@ -81,6 +128,7 @@ final class CommitList: NSTableView {
     private var showGraph = !UserDefaults.standard.bool(forKey: "hideCommitGraph")
     private var showRefs = !UserDefaults.standard.bool(forKey: "hideCommitLabels")
     private var showTagNames = !UserDefaults.standard.bool(forKey: "hideCommitTagNames")
+    private var highlightMine = !UserDefaults.standard.bool(forKey: "disableCommitAuthorHighlight")
     private var graph = HistoryGraph()
     private var commits = [Git.Commit]()
     private var references: Git.HistoryRefs?
@@ -205,12 +253,14 @@ final class CommitList: NSTableView {
         countRequest?.cancel()
         request = nil
         countRequest = nil
+        table.clearFocus()
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
         onClose?()
     }
 
     @objc private func toggleSidebar() {
+        table.clearFocus()
         sidebar.isHidden.toggle()
         UserDefaults.standard.set(sidebar.isHidden, forKey: "hideCommitSidebar")
         body.needsLayout = true
@@ -245,10 +295,11 @@ final class CommitList: NSTableView {
     }
 
     @objc private func showColumns() {
+        table.clearFocus()
         let menu = NSMenu()
         for (index, option) in [(String(localized: .gitGroupBranches), sidebar.grouped), (String(localized: .gitGraph), showGraph),
                                 (String(localized: .gitLabels), showRefs), (String(localized: .gitTagNames), showTagNames),
-                                (String(localized: .gitCompactTree), sidebar.compact)].enumerated() {
+                                (String(localized: .gitCompactTree), sidebar.compact), (String(localized: .gitHighlightMine), highlightMine)].enumerated() {
             let item = menu.addItem(withTitle: option.0, action: #selector(toggleDisplay(_:)), keyEquivalent: "")
             item.tag = index
             item.target = self
@@ -278,9 +329,12 @@ final class CommitList: NSTableView {
         case 3:
             showTagNames.toggle()
             UserDefaults.standard.set(!showTagNames, forKey: "hideCommitTagNames")
-        default:
+        case 4:
             sidebar.compact.toggle()
             UserDefaults.standard.set(!sidebar.compact, forKey: "regularCommitTree")
+        default:
+            highlightMine.toggle()
+            UserDefaults.standard.set(!highlightMine, forKey: "disableCommitAuthorHighlight")
         }
         table.refreshVisibleRows()
     }
@@ -293,6 +347,7 @@ final class CommitList: NSTableView {
     }
 
     @objc private func scrolled() {
+        table.clearFocus()
         guard hasMore, !loading, panel.parent != nil else { return }
         let visible = table.rows(in: table.visibleRect)
         if visible.length > 0, NSMaxRange(visible) >= commits.count - 15 { search(moreRows: true) }
@@ -309,6 +364,7 @@ final class CommitList: NSTableView {
             countRequest?.cancel()
             countRequest = nil
             commits = []
+            table.clearFocus()
             graph = HistoryGraph()
             showYear = false
             table.deselectAll(nil)
@@ -335,13 +391,15 @@ final class CommitList: NSTableView {
                     loading = false
                     if self.references == nil, let snapshot {
                         self.references = snapshot
-                        sidebar.install(snapshot.refs, current: branch)
+                        sidebar.install(snapshot.refs, current: branch, primary: snapshot.primary)
                     }
                     guard let page, let snapshot else {
                         status.stringValue = String(localized: .gitHistoryFailed)
                         return
                     }
-                    let priorWidth = graph.width, priorYear = showYear
+                    if skip == 0, query.isEmpty, sidebar.selection == nil || sidebar.selection == snapshot.primary {
+                        graph = HistoryGraph(primary: snapshot.primary?.id)
+                    }
                     for commit in page.prefix(Git.historyPage) {
                         if !commit.date.hasPrefix(currentYear) { showYear = true }
                         graph.append(commit, filtered: !query.isEmpty, labelled: snapshot.labels[commit.id] != nil)
@@ -350,9 +408,8 @@ final class CommitList: NSTableView {
                     if query.isEmpty { sidebar.colors = graph.colors }
                     hasMore = page.count > Git.historyPage
                     table.noteNumberOfRowsChanged()
-                    if skip > 0, graph.width != priorWidth || showYear != priorYear {
-                        table.refreshVisibleRows()
-                    }
+                    // A parent on this page can fold a line through the previous page.
+                    if skip > 0 { table.refreshVisibleRows() }
                     if commits.isEmpty {
                         status.stringValue = snapshot.tips.isEmpty ? String(localized: .gitNoCommits) : String(localized: .gitNoMatches)
                     } else if skip == 0 {
@@ -423,6 +480,9 @@ final class CommitList: NSTableView {
         cell.code.stringValue = columns.contains(.hash) ? commit.short : ""
         cell.name.stringValue = commit.subject
         cell.detail.stringValue = columns.contains(.author) ? commit.author : ""
+        let mine = highlightMine && !commit.email.isEmpty && commit.email.caseInsensitiveCompare(references?.userEmail ?? "") == .orderedSame
+        cell.detail.font = .systemFont(ofSize: 11, weight: mine ? .bold : .regular)
+        cell.focus = table.focus
         cell.side.stringValue = [columns.contains(.date) ? Self.shortDate(commit.date, year: showYear) : nil, columns.contains(.time) ? commit.time : nil]
             .compactMap { $0 }.joined(separator: " ")
         let refs = references?.labels[commit.id] ?? []
@@ -430,6 +490,7 @@ final class CommitList: NSTableView {
             .sorted { $0 == sidebar.selection && $1 != sidebar.selection }
         cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0,
                        head: references?.head == commit.id, refs: showRefs ? visible : [], showTagNames: showTagNames, selected: tableView.isRowSelected(row))
+        for button in cell.jumpButtons { button.target = table }
         cell.toolTip = ([commit.subject, commit.author + "  " + commit.date + " " + commit.time, commit.id] + refs.map(\.name)).joined(separator: "\n")
         return cell
     }
@@ -452,10 +513,17 @@ final class CommitList: NSTableView {
             let name = String(step.dropFirst(4))
             if let ref = references?.refs.first(where: { $0.name == name }) { sidebar.select(ref) }
         }
-        else if step.hasPrefix("double:"), let row = Int(step.dropFirst(7)), commits.indices.contains(row - 1) {
+        else if step.hasPrefix("hover:") || step.hasPrefix("jump:") || step.hasPrefix("double:") {
+            let parts = step.split(separator: ":").dropFirst().compactMap { Int($0) }
+            guard let row = parts.first, commits.indices.contains(row - 1) else { return }
             let frame = table.rect(ofRow: row - 1)
-            let point = table.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
-            for count in 1...2 {
+            var location = NSPoint(x: frame.midX, y: frame.midY)
+            if parts.count == 2, let cell = table.view(atColumn: 0, row: row - 1, makeIfNecessary: true) as? CommitCell {
+                location = table.convert(cell.center(of: parts[1]), from: cell)
+            }
+            if step.hasPrefix("hover:") { table.hover(at: location); return }
+            let point = table.convert(location, to: nil)
+            for count in 1...(step.hasPrefix("double:") ? 2 : 1) {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                      windowNumber: panel.windowNumber, context: nil, eventNumber: count, clickCount: count, pressure: 1) {

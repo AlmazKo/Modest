@@ -3,8 +3,27 @@ import AppKit
 /// An open lane ends at a parent we haven't seen yet. Git's date order keeps
 /// children above parents, so the next page can continue from this state.
 struct HistoryGraph {
+    // A column can be reused by an unrelated branch further down the log.
+    struct Track: Equatable {
+        let lane: Int, start: Int
+    }
+    struct Jump {
+        let lane: Int, target: Int, down: Bool
+    }
     struct Row {
-        let lane: Int, through: [Int], incoming: Bool, outgoing: [Int], merge: Bool
+        let lane: Int
+        var through: [Int]
+        let incoming: Bool, outgoing: [Int], merge: Bool
+        var joining: Int?
+        var starts = [Int]()
+        var jumps = [Jump]()
+
+        func track(_ column: Int) -> Track {
+            Track(lane: column, start: starts.indices.contains(column) ? starts[column] : 0)
+        }
+
+        // Follow the child into its first parent and the side branch out of a merge.
+        func owner(of parent: Int) -> Int { parent == outgoing.first ? lane : parent }
 
         // A lane at either endpoint is a junction, not a crossing.
         func crossesThroughLane(to parent: Int) -> Bool {
@@ -21,9 +40,19 @@ struct HistoryGraph {
     private(set) var colors = [String: Int]()
     private(set) var rows = [Row]()
 
+    private var primary: String?
+    private var joining: [String: Int] = [:]
+    private var starts = Array(repeating: 0, count: maxLanes)
+    private var lastTouch = Array(repeating: 0, count: maxLanes)
+
+    init(primary: String? = nil) {
+        self.primary = primary
+        if primary != nil { lanes.append(nil) }
+    }
+
     private mutating func reserve(_ id: String) -> Int {
         if let lane = pending[id] { return lane }
-        let lane = lanes.firstIndex(of: nil) ?? lanes.count
+        let lane = id == primary ? 0 : lanes.dropFirst(primary == nil ? 0 : 1).firstIndex(of: nil) ?? lanes.count
         if lane == lanes.count { lanes.append(id) } else { lanes[lane] = id }
         pending[id] = lane
         return lane
@@ -32,21 +61,48 @@ struct HistoryGraph {
     mutating func append(_ commit: Git.Commit, filtered: Bool, labelled: Bool) {
         let incoming = pending[commit.id] != nil
         let lane = reserve(commit.id)
-        let through = lanes.indices.prefix(Self.maxLanes).filter { $0 != lane && lanes[$0] != nil }
+        let join = joining.removeValue(forKey: commit.id)
+        let through = lanes.indices.prefix(Self.maxLanes).filter { $0 != lane && $0 != join && lanes[$0] != nil }
         pending[commit.id] = nil
         lanes[lane] = nil
         var outgoing = [Int]()
         if !filtered {
+            if commit.id == primary {
+                primary = commit.parent
+                // A side branch may have reached the common ancestor first. Keep
+                // both lines alive until that commit, then converge on lane zero.
+                if let primary, let other = pending.removeValue(forKey: primary) { joining[primary] = other }
+            }
             for parent in commit.parents {
-                if outgoing.isEmpty, pending[parent] == nil {
+                if outgoing.isEmpty, pending[parent] == nil, parent != primary {
                     lanes[lane] = parent
                     pending[parent] = lane
                 }
                 outgoing.append(reserve(parent))
             }
         }
+        if let join { lanes[join] = nil }
         if labelled { colors[commit.id] = lane }
-        rows.append(Row(lane: lane, through: through, incoming: incoming, outgoing: outgoing, merge: commit.parents.count > 1))
+        touch(lane, continuing: incoming)
+        if let join { touch(join, continuing: true) }
+        for i in outgoing where i != lane { touch(i, continuing: through.contains(i)) }
+        rows.append(Row(lane: lane, through: through, incoming: incoming, outgoing: outgoing,
+                        merge: commit.parents.count > 1, joining: join, starts: starts))
+    }
+
+    // Only fold complete spans between junctions, even when they cross a page boundary.
+    static let foldThreshold = 12
+    private mutating func touch(_ lane: Int, continuing: Bool) {
+        guard lane < Self.maxLanes else { return }
+        let previous = lastTouch[lane], current = rows.count
+        lastTouch[lane] = current
+        guard continuing else { starts[lane] = current; return }
+        guard current - previous > Self.foldThreshold else { return }
+        for index in (previous + 1)..<current {
+            rows[index].through.removeAll { $0 == lane }
+        }
+        rows[previous + 1].jumps.append(Jump(lane: lane, target: current, down: true))
+        rows[current - 1].jumps.append(Jump(lane: lane, target: previous, down: false))
     }
 
     static let refText = GitColors.adaptive(0x666D78, 0xADB3BD)
@@ -153,9 +209,14 @@ final class CommitCell: NSTableCellView {
     let code = NSTextField(labelWithString: ""), name = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: ""), side = NSTextField(labelWithString: "")
     let labels = CommitRefs()
+    private final class JumpButton: NSButton {
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+    private(set) var jumpButtons = [NSButton]()
     private var graph: HistoryGraph.Row?
     private var isHead = false, isMerge = false
     private var laneCount = 0
+    var focus: HistoryGraph.Track? { didSet { if focus != oldValue { needsDisplay = true } } }
 
     init() {
         super.init(frame: .zero)
@@ -177,6 +238,16 @@ final class CommitCell: NSTableCellView {
 
     func configure(_ row: HistoryGraph.Row, lanes: Int, head: Bool, refs: [Git.Reference], showTagNames: Bool, selected: Bool) {
         graph = lanes > 0 ? row : nil
+        // Let AppKit handle table clicks, including double-click to review, everywhere else.
+        for button in jumpButtons { button.removeFromSuperview() }
+        jumpButtons = (graph?.jumps ?? []).map { jump in
+            let button = JumpButton(title: "", target: nil, action: #selector(CommitList.jump(_:)))
+            button.isBordered = false
+            button.tag = jump.target
+            button.setAccessibilityLabel(String(localized: .gitJumpToCommit(jump.target + 1)))
+            addSubview(button)
+            return button
+        }
         laneCount = lanes
         isHead = head
         isMerge = row.merge
@@ -196,6 +267,9 @@ final class CommitCell: NSTableCellView {
 
     override func layout() {
         super.layout()
+        for (button, jump) in zip(jumpButtons, graph?.jumps ?? []) {
+            button.frame = NSRect(x: x(jump.lane) - spacing / 2, y: bounds.midY - 9, width: spacing, height: 18)
+        }
         let w = bounds.width, y = floor((bounds.height - 16) / 2)
         let x: CGFloat = graph == nil ? 16 : 31 + CGFloat(laneCount - 1) * spacing
         let end: CGFloat = side.stringValue.isEmpty ? 0 : ceil((side.stringValue as NSString).size(withAttributes: [.font: side.font!]).width) + 7
@@ -219,54 +293,117 @@ final class CommitCell: NSTableCellView {
         name.frame = NSRect(x: x + hash, y: y - 1, width: max(0, available - labelWidth - gap), height: 17)
     }
 
+    private var top: CGFloat { isFlipped ? bounds.minY : bounds.maxY }
+    private var bottom: CGFloat { isFlipped ? bounds.maxY : bounds.minY }
+    private func x(_ lane: Int) -> CGFloat { 20 + CGFloat(lane) * spacing }
+
+    func center(of lane: Int) -> NSPoint { NSPoint(x: x(lane), y: bounds.midY) }
+
+    private func arc(_ from: Int, _ to: Int, _ y: CGFloat, _ end: CGFloat) -> NSBezierPath {
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: x(from), y: y))
+        path.curve(to: NSPoint(x: x(to), y: end), controlPoint1: NSPoint(x: x(from), y: (y + end) / 2),
+                   controlPoint2: NSPoint(x: x(to), y: (y + end) / 2))
+        return path
+    }
+
+    func hitGraph(_ point: NSPoint) -> HistoryGraph.Track? {
+        guard let graph, point.x <= x(laneCount - 1) + 6 else { return nil }
+        let lane = graph.lane, mid = bounds.midY
+        if let index = jumpButtons.firstIndex(where: { $0.frame.contains(point) }) {
+            return graph.track(graph.jumps[index].lane)
+        }
+        if lane < HistoryGraph.maxLanes, hypot(point.x - x(lane), point.y - mid) <= 6 { return graph.track(lane) }
+        func near(_ other: Int, _ end: CGFloat) -> Bool {
+            guard max(lane, other) < HistoryGraph.maxLanes else { return false }
+            return arc(lane, other, mid, end).cgPath.copy(strokingWithWidth: 7, lineCap: .round, lineJoin: .round, miterLimit: 1).contains(point)
+        }
+        if let join = graph.joining, near(join, top) { return graph.track(join) }
+        if graph.incoming, near(lane, top) { return graph.track(lane) }
+        for other in graph.outgoing where near(other, bottom) { return graph.track(graph.owner(of: other)) }
+        if let i = graph.through.first(where: { abs(x($0) - point.x) <= 3.5 }) { return graph.track(i) }
+        return nil
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let graph else { return }
-        let top = isFlipped ? bounds.minY : bounds.maxY, bottom = bounds.height - top
-        let mid = bounds.midY
-        func x(_ lane: Int) -> CGFloat { 20 + CGFloat(lane) * spacing }
-        let lane = graph.lane
-        let stroke: CGFloat = 1.65
-        func line(_ from: Int, _ to: Int, _ y: CGFloat, _ end: CGFloat, width: CGFloat = stroke) {
-            guard from < HistoryGraph.maxLanes, to < HistoryGraph.maxLanes else { return }
-            let path = NSBezierPath()
-            path.move(to: NSPoint(x: x(from), y: y))
-            path.curve(to: NSPoint(x: x(to), y: end), controlPoint1: NSPoint(x: x(from), y: (y + end) / 2),
-                       controlPoint2: NSPoint(x: x(to), y: (y + end) / 2))
-            HistoryGraph.color(max(from, to)).setStroke()
-            path.lineWidth = width
+        let lane = graph.lane, mid = bounds.midY
+        func focused(_ i: Int) -> Bool { focus == graph.track(i) }
+        func color(_ i: Int) -> NSColor {
+            let ink = HistoryGraph.color(i)
+            return focus == nil || focused(i) ? ink : ink.withAlphaComponent(0.25)
+        }
+        func stroke(_ i: Int) -> CGFloat { focused(i) ? 2.6 : 1.65 }
+        func line(_ other: Int, _ end: CGFloat, clear: Bool = false) {
+            guard max(lane, other) < HistoryGraph.maxLanes else { return }
+            let i = end == top ? other : graph.owner(of: other)
+            let path = arc(lane, other, mid, end)
+            color(i).setStroke()
+            path.lineWidth = stroke(i) + (clear ? 3.5 : 0)
             path.stroke()
         }
 
+        let related = focused(lane) || graph.joining.map(focused) == true || graph.outgoing.contains { focused(graph.owner(of: $0)) }
+        if let focus, related {
+            HistoryGraph.color(focus.lane).withAlphaComponent(0.10).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 8, dy: 1), xRadius: 6, yRadius: 6).fill()
+        }
         // Cut the wider arc out of the vertical strokes alone, leaving the row's actual background visible.
         let crossings = graph.outgoing.filter { graph.crossesThroughLane(to: $0) }
+        let upper = graph.joining.flatMap { graph.crossesThroughLane(to: $0) ? $0 : nil }
         let context = NSGraphicsContext.current?.cgContext
-        if !crossings.isEmpty { context?.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil) }
-        for i in graph.through { line(i, i, top, bottom) }
-        if !crossings.isEmpty, let context {
-            for parent in crossings {
-                let left = x(min(lane, parent)) + spacing / 2
-                let right = x(max(lane, parent)) - spacing / 2
+        let cut = !crossings.isEmpty || upper != nil
+        if cut { context?.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil) }
+        for i in graph.through {
+            color(i).setStroke()
+            let path = arc(i, i, top, bottom)
+            path.lineWidth = stroke(i)
+            path.stroke()
+        }
+        if cut, let context {
+            func gap(_ other: Int, _ end: CGFloat) {
+                let left = x(min(lane, other)) + spacing / 2
+                let right = x(max(lane, other)) - spacing / 2
                 context.saveGState()
                 context.clip(to: NSRect(x: left, y: 0, width: right - left, height: bounds.height))
                 context.setBlendMode(.clear)
-                line(lane, parent, mid, bottom, width: stroke + 3.5)
+                line(other, end, clear: true)
                 context.restoreGState()
             }
+            if let upper { gap(upper, top) }
+            for parent in crossings { gap(parent, bottom) }
             context.endTransparencyLayer()
         }
-        if graph.incoming { line(lane, lane, top, mid) }
-        for i in graph.outgoing { line(lane, i, mid, bottom) }
-        let color = lane < HistoryGraph.maxLanes ? HistoryGraph.color(lane) : .secondaryLabelColor
-        let center = NSPoint(x: x(min(lane, laneCount - 1)), y: mid)
+        for jump in graph.jumps {
+            let i = jump.lane, start = jump.down ? top : bottom
+            let direction: CGFloat = start < mid ? 1 : -1
+            let tip = NSPoint(x: x(i), y: mid + 2 * direction)
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: x(i), y: start))
+            path.line(to: tip)
+            path.move(to: NSPoint(x: x(i) - 3.5, y: mid - 3 * direction))
+            path.line(to: tip)
+            path.line(to: NSPoint(x: x(i) + 3.5, y: mid - 3 * direction))
+            path.lineJoinStyle = .round
+            path.lineWidth = stroke(i)
+            color(i).setStroke()
+            path.stroke()
+        }
+        if graph.incoming { line(lane, top) }
+        if let join = graph.joining { line(join, top) }
+        for i in graph.outgoing { line(i, bottom) }
+        let ink = lane < HistoryGraph.maxLanes ? color(lane) : NSColor.secondaryLabelColor
+        let center = center(of: min(lane, laneCount - 1))
         func dot(_ radius: CGFloat, _ color: NSColor) {
             color.setFill()
             NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)).fill()
         }
+        if focused(lane) { dot(7, ink.withAlphaComponent(0.18)) }
         if graph.merge || isHead {
-            dot(5, color)
+            dot(5, ink)
             dot(3.3, Popup.page(for: self))
-            if isHead { dot(1.9, color) }
-        } else { dot(3.9, color) }
+            if isHead { dot(1.9, ink) }
+        } else { dot(3.9, ink) }
     }
 }

@@ -1663,6 +1663,28 @@
           }
         }
       },
+      "git.highlightMine": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Highlight my commits"
+            }
+          }
+        }
+      },
+      "git.jumpToCommit.%lld": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Jump to commit in row %lld"
+            }
+          }
+        }
+      },
       "git.added": {
         "extractionState": "manual",
         "localizations": {

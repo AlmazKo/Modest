@@ -2,7 +2,7 @@ import Foundation
 
 extension Git {
     struct Commit: Sendable {
-        let id: String, parents: [String], date: String, time: String, timestamp: Date, author: String, subject: String
+        let id: String, parents: [String], date: String, time: String, timestamp: Date, author: String, email: String, subject: String
         let position: Int?   // in the unfiltered log at the tip captured by the picker
         var parent: String? { parents.first }
         var short: String { String(id.prefix(8)) }

@@ -1286,19 +1286,20 @@ final class FileCell: NSTableCellView {
 
     override func viewDidChangeEffectiveAppearance() { paint() }
 
-    /// In-memory rows use the same icon, label, search highlights and trailing mark as files.
-    func configure(_ title: String, look: FileIcon.Look, font: NSFont, marker: String, found: [NSRange]) {
+    /// In-memory rows use the same icon, label and search highlights as files.
+    func configure(_ title: String, look: FileIcon.Look, font: NSFont, color: NSColor, found: [NSRange]) {
         name.font = font
+        nameColor = color
         shownName = title
         self.found = found
         iconImage = look.image
         iconColor = look.tint
         markColor = .secondaryLabelColor
-        mark.stringValue = marker
+        mark.stringValue = ""
         dot.isHidden = true
         beforeMeta.constant = 0
         beforeMark.constant = 0
-        markWidth.constant = marker.isEmpty ? 0 : 14
+        markWidth.constant = 0
         paint()
     }
 

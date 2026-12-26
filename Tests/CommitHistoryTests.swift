@@ -3,7 +3,7 @@ import XCTest
 
 final class CommitHistoryTests: XCTestCase {
     private func commit(_ id: String, _ parents: String...) -> Git.Commit {
-        Git.Commit(id: id, parents: parents, date: "", time: "", timestamp: .distantPast, author: "", subject: id, position: nil)
+        Git.Commit(id: id, parents: parents, date: "", time: "", timestamp: .distantPast, author: "", email: "", subject: id, position: nil)
     }
 
     func testMergeAndConvergenceAcrossPageBoundary() {
@@ -21,6 +21,76 @@ final class CommitHistoryTests: XCTestCase {
         XCTAssertTrue(graph.rows[3].incoming)
         XCTAssertTrue(graph.rows[3].outgoing.isEmpty)
         XCTAssertEqual(graph.colors, ["merge": 0])
+    }
+
+    func testMainKeepsFirstLaneWhenFeatureReachesSharedBaseFirst() {
+        var graph = HistoryGraph(primary: "main")
+        for item in [commit("feature", "base"), commit("main", "prior", "side"),
+                     commit("side", "base"), commit("prior", "base"), commit("base", "root"), commit("root")] {
+            graph.append(item, filtered: false, labelled: true)
+        }
+        XCTAssertEqual(graph.rows.map(\.lane), [1, 0, 2, 0, 0, 0])
+        XCTAssertTrue(graph.rows[0].through.isEmpty)
+        XCTAssertFalse(graph.rows[1].incoming)
+        XCTAssertEqual(graph.rows[1].outgoing, [0, 2])
+        XCTAssertEqual(graph.rows[3].outgoing, [0])
+        XCTAssertEqual(graph.rows[4].joining, 1)
+        XCTAssertTrue(graph.rows[4].through.isEmpty)
+        XCTAssertEqual(graph.rows[1].track(0), graph.rows[5].track(0))
+        XCTAssertEqual(graph.colors["base"], 0)
+    }
+
+    func testFeatureForkingDirectlyFromMainDoesNotStealItsLane() {
+        var graph = HistoryGraph(primary: "main")
+        for item in [commit("a", "main"), commit("b", "main"), commit("main", "base"), commit("base")] {
+            graph.append(item, filtered: false, labelled: false)
+        }
+        XCTAssertEqual(graph.rows[0].outgoing, [0])
+        XCTAssertEqual(graph.rows[1].through, [0])
+        XCTAssertEqual(graph.rows[2].lane, 0)
+        XCTAssertTrue(graph.rows[2].incoming)
+        XCTAssertEqual(graph.rows[0].lane, graph.rows[1].lane)
+        XCTAssertNotEqual(graph.rows[0].track(1), graph.rows[1].track(1))
+    }
+
+    @MainActor func testLongLineGetsTwoClickableEndsOnlyAfterParentLoads() throws {
+        var graph = HistoryGraph()
+        graph.append(commit("tip", "base"), filtered: false, labelled: true)
+        for i in 1...Git.historyPage {
+            graph.append(commit("unrelated-\(i)"), filtered: false, labelled: false)
+        }
+        XCTAssertTrue(graph.rows[1].jumps.isEmpty)
+        XCTAssertEqual(graph.rows[1].through, [0])
+        graph.append(commit("base"), filtered: false, labelled: false)
+        let cell = CommitCell()
+        cell.frame = NSRect(x: 0, y: 0, width: 600, height: 27)
+        func show(_ index: Int) {
+            cell.configure(graph.rows[index], lanes: graph.width, head: false, refs: [], showTagNames: false, selected: false)
+            cell.layoutSubtreeIfNeeded()
+        }
+        show(1)
+        let down = try XCTUnwrap(cell.hitGraph(cell.center(of: 0)))
+        XCTAssertEqual(cell.jumpButtons.first?.tag, Git.historyPage + 1)
+        XCTAssertNotEqual(cell.hitGraph(cell.center(of: 1)), down)
+        show(2)
+        XCTAssertNil(cell.hitGraph(cell.center(of: 0)))
+        show(Git.historyPage)
+        let up = try XCTUnwrap(cell.hitGraph(cell.center(of: 0)))
+        XCTAssertEqual(cell.jumpButtons.first?.tag, 0)
+        XCTAssertEqual(up, down)
+    }
+
+    func testFoldsNeverSkipAJunction() {
+        var graph = HistoryGraph()
+        graph.append(commit("tip", "base"), filtered: false, labelled: false)
+        for i in 1...HistoryGraph.foldThreshold {
+            let item = i == 6 ? commit("fork", "base") : commit("unrelated-\(i)")
+            graph.append(item, filtered: false, labelled: false)
+        }
+        graph.append(commit("base"), filtered: false, labelled: false)
+        XCTAssertTrue(graph.rows.allSatisfy { $0.jumps.isEmpty })
+        XCTAssertEqual(graph.rows[6].through, [0])
+        XCTAssertEqual(graph.rows[6].outgoing, [0])
     }
 
     @MainActor func testArcLeavesTwoGapsOnCrossedLaneAndNoneAtJunction() throws {

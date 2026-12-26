@@ -2009,6 +2009,25 @@ class TreeHeadTests(AppTestCase):
         self.assertIn("@review No text changes", meta)
         self.assertNotIn("@review diff --git", meta)
 
+    def test_history_jumps_both_ways_on_a_folded_branch(self):
+        self.git("init", "-q", "-b", "trunk")
+        data = "".join(f"commit refs/heads/trunk\nmark :{i+1}\ncommitter Test <t@example.com> {1600000000+i} +0000\n"
+                       f"data 8\nRow {i:04d}\n\n" for i in range(18))
+        data += "commit refs/heads/work\ncommitter Test <t@example.com> 1600000100 +0000\ndata 4\nWork\nfrom :1\n\n"
+        subprocess.run(["git", "fast-import", "--quiet"], input=data.encode(), cwd=self.folder, check=True)
+        self.git("update-ref", "refs/remotes/origin/trunk", "trunk")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.git("switch", "-q", "work")
+        start = f"open:{self.folder},wait:branch,commits,wait:history,commits:select:3,commits:hover:2:1"
+        for steps, selected in [("", "Row 0016"), (",commits:jump:2:1", "Row 0000"),
+                                (",commits:jump:2:1,wait:200,commits:jump:18:1", "Work")]:
+            with self.subTest(selected=selected):
+                _, state = self.launch(steps=start + steps)
+                rows = [line for line in state.splitlines() if line.startswith("@commits *")]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0].endswith(selected), rows)
+        self.assertEqual(self.git("branch", "--show-current"), b"work\n")
+
     def test_history_loads_more_on_scroll_and_keeps_selection(self):
         self.git("init", "-q", "-b", "fixture")
         data = "".join(f"commit refs/heads/fixture\ncommitter Test <t@example.com> {1600000000+i} +0000\n"

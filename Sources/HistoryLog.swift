@@ -10,6 +10,8 @@ extension Git {
     struct HistoryRefs: Sendable {
         let head: String?
         let refs: [Reference]
+        let primary: Reference?
+        let userEmail: String
         let tips: [String]
         let labels: [String: [Reference]]
 
@@ -19,9 +21,18 @@ extension Git {
             let head = Git.run(["rev-parse", "--verify", "HEAD"], in: root, request: request)
                 .map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines) }
             var refs = [Reference]()
+            var defaultBranch: String?
             for line in data.split(separator: 10) {
                 let fields = line.split(separator: 0, omittingEmptySubsequences: false)
-                guard fields.count == 6, fields[5].isEmpty else { continue }
+                guard fields.count == 6 else { continue }
+                if !fields[5].isEmpty {
+                    let prefix = "refs/remotes/origin/"
+                    let target = String(decoding: fields[5], as: UTF8.self)
+                    if String(decoding: fields[0], as: UTF8.self) == prefix + "HEAD", target.hasPrefix(prefix) {
+                        defaultBranch = String(target.dropFirst(prefix.count))
+                    }
+                    continue
+                }
                 let path = fields[0].split(separator: 47, maxSplits: 2)
                 guard path.count == 3 else { continue }
                 let kind: Reference.Kind
@@ -38,6 +49,13 @@ extension Git {
             }
             self.head = head
             self.refs = refs
+            let names = [defaultBranch, "main", "master"].compactMap { $0 }
+            primary = names.lazy.compactMap { name in
+                refs.first { $0.kind == .local && $0.name == name }
+                    ?? refs.first { $0.kind == .remote && $0.name == "origin/" + name }
+            }.first
+            userEmail = Git.run(["config", "--get", "user.email"], in: root, request: request)
+                .map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
             labels = Dictionary(grouping: refs, by: \.id)
             var seen = Set<String>()
             tips = ([head].compactMap { $0 } + refs.map(\.id)).filter { seen.insert($0).inserted }
@@ -49,7 +67,7 @@ extension Git {
     static func history(_ root: URL, tips: [String], query: String,
                         skip: Int, limit: Int = historyPage + 1, request: Request? = nil) -> [Commit]? {
         guard !tips.isEmpty else { return [] }
-        var args = ["log", "-z", "--format=%H%x00%P%x00%ci%x00%ct%x00%an%x00%s", "--no-color", "--no-show-signature",
+        var args = ["log", "-z", "--format=%H%x00%P%x00%ci%x00%ct%x00%an%x00%ae%x00%s", "--no-color", "--no-show-signature",
                     "--encoding=UTF-8", "--skip=\(skip)", "-n", String(limit)]
         var revisions = tips
         var positionInLog: Int?
@@ -69,13 +87,14 @@ extension Git {
         guard let log = run(args, in: root, revisions: revisions, request: request) else { return nil }
         var records = log.split(separator: 0, omittingEmptySubsequences: false)[...]
         var commits = [Commit]()
-        while records.count >= 6 {
-            let fields = records.prefix(6).map { String(decoding: $0, as: UTF8.self) }
+        while records.count >= 7 {
+            let fields = records.prefix(7).map { String(decoding: $0, as: UTF8.self) }
             commits.append(Commit(id: fields[0], parents: fields[1].split(separator: " ").map(String.init),
                                   date: String(fields[2].prefix(10)), time: String(fields[2].dropFirst(11).prefix(5)),
-                                  timestamp: Date(timeIntervalSince1970: Double(fields[3]) ?? 0), author: fields[4], subject: fields[5],
+                                  timestamp: Date(timeIntervalSince1970: Double(fields[3]) ?? 0), author: fields[4],
+                                  email: fields[5], subject: fields[6],
                                   position: query.isEmpty ? skip + commits.count : positionInLog))
-            records = records.dropFirst(6)
+            records = records.dropFirst(7)
         }
         return commits
     }
