@@ -428,7 +428,7 @@ final class CommitList: NSTableView {
         let refs = references?.labels[commit.id] ?? []
         let visible = refs.filter { $0.kind != .remote || $0 == sidebar.selection }
             .sorted { $0 == sidebar.selection && $1 != sidebar.selection }
-        cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0, compact: sidebar.compact,
+        cell.configure(graph.rows[row], lanes: showGraph ? graph.width : 0,
                        head: references?.head == commit.id, refs: showRefs ? visible : [], showTagNames: showTagNames, selected: tableView.isRowSelected(row))
         cell.toolTip = ([commit.subject, commit.author + "  " + commit.date + " " + commit.time, commit.id] + refs.map(\.name)).joined(separator: "\n")
         return cell

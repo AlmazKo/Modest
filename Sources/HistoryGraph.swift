@@ -5,6 +5,12 @@ import AppKit
 struct HistoryGraph {
     struct Row {
         let lane: Int, through: [Int], incoming: Bool, outgoing: [Int], merge: Bool
+
+        // A lane at either endpoint is a junction, not a crossing.
+        func crossesThroughLane(to parent: Int) -> Bool {
+            guard lane < HistoryGraph.maxLanes, parent < HistoryGraph.maxLanes, abs(parent - lane) > 1 else { return false }
+            return through.contains { min(lane, parent) < $0 && $0 < max(lane, parent) }
+        }
     }
     // Reserve a separate column for overflow markers. A commit must never
     // appear on an unrelated line when the history is wider than the popup.
@@ -149,7 +155,7 @@ final class CommitCell: NSTableCellView {
     let labels = CommitRefs()
     private var graph: HistoryGraph.Row?
     private var isHead = false, isMerge = false
-    private var laneCount = 0, compact = false
+    private var laneCount = 0
 
     init() {
         super.init(frame: .zero)
@@ -169,10 +175,9 @@ final class CommitCell: NSTableCellView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ row: HistoryGraph.Row, lanes: Int, compact: Bool, head: Bool, refs: [Git.Reference], showTagNames: Bool, selected: Bool) {
+    func configure(_ row: HistoryGraph.Row, lanes: Int, head: Bool, refs: [Git.Reference], showTagNames: Bool, selected: Bool) {
         graph = lanes > 0 ? row : nil
         laneCount = lanes
-        self.compact = compact
         isHead = head
         isMerge = row.merge
         updateInk(selected: selected)
@@ -187,7 +192,7 @@ final class CommitCell: NSTableCellView {
         for label in [code, detail, side] { label.textColor = subdued ? HistoryGraph.mergeText : .secondaryLabelColor }
     }
 
-    private var spacing: CGFloat { compact ? 8 : bounds.width < 460 ? 9 : 12 }
+    private var spacing: CGFloat { bounds.width < 460 ? 10 : 12 }
 
     override func layout() {
         super.layout()
@@ -220,20 +225,38 @@ final class CommitCell: NSTableCellView {
         let top = isFlipped ? bounds.minY : bounds.maxY, bottom = bounds.height - top
         let mid = bounds.midY
         func x(_ lane: Int) -> CGFloat { 20 + CGFloat(lane) * spacing }
-        func line(_ from: Int, _ to: Int, _ y: CGFloat, _ end: CGFloat, _ color: Int) {
+        let lane = graph.lane
+        let stroke: CGFloat = 1.65
+        func line(_ from: Int, _ to: Int, _ y: CGFloat, _ end: CGFloat, width: CGFloat = stroke) {
             guard from < HistoryGraph.maxLanes, to < HistoryGraph.maxLanes else { return }
             let path = NSBezierPath()
             path.move(to: NSPoint(x: x(from), y: y))
             path.curve(to: NSPoint(x: x(to), y: end), controlPoint1: NSPoint(x: x(from), y: (y + end) / 2),
                        controlPoint2: NSPoint(x: x(to), y: (y + end) / 2))
-            HistoryGraph.color(color).setStroke()
-            path.lineWidth = compact ? 1.4 : 1.65
+            HistoryGraph.color(max(from, to)).setStroke()
+            path.lineWidth = width
             path.stroke()
         }
-        for i in graph.through { line(i, i, top, bottom, i) }
-        let lane = graph.lane
-        if graph.incoming { line(lane, lane, top, mid, lane) }
-        for i in graph.outgoing { line(lane, i, mid, bottom, max(lane, i)) }
+
+        // Cut the wider arc out of the vertical strokes alone, leaving the row's actual background visible.
+        let crossings = graph.outgoing.filter { graph.crossesThroughLane(to: $0) }
+        let context = NSGraphicsContext.current?.cgContext
+        if !crossings.isEmpty { context?.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil) }
+        for i in graph.through { line(i, i, top, bottom) }
+        if !crossings.isEmpty, let context {
+            for parent in crossings {
+                let left = x(min(lane, parent)) + spacing / 2
+                let right = x(max(lane, parent)) - spacing / 2
+                context.saveGState()
+                context.clip(to: NSRect(x: left, y: 0, width: right - left, height: bounds.height))
+                context.setBlendMode(.clear)
+                line(lane, parent, mid, bottom, width: stroke + 3.5)
+                context.restoreGState()
+            }
+            context.endTransparencyLayer()
+        }
+        if graph.incoming { line(lane, lane, top, mid) }
+        for i in graph.outgoing { line(lane, i, mid, bottom) }
         let color = lane < HistoryGraph.maxLanes ? HistoryGraph.color(lane) : .secondaryLabelColor
         let center = NSPoint(x: x(min(lane, laneCount - 1)), y: mid)
         func dot(_ radius: CGFloat, _ color: NSColor) {
@@ -241,9 +264,9 @@ final class CommitCell: NSTableCellView {
             NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)).fill()
         }
         if graph.merge || isHead {
-            dot(compact ? 4 : 5, color)
-            dot(compact ? 2.7 : 3.3, Popup.page(for: self))
-            if isHead { dot(compact ? 1.5 : 1.9, color) }
-        } else { dot(compact ? 3 : 3.6, color) }
+            dot(5, color)
+            dot(3.3, Popup.page(for: self))
+            if isHead { dot(1.9, color) }
+        } else { dot(3.9, color) }
     }
 }

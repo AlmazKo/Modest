@@ -23,6 +23,39 @@ final class CommitHistoryTests: XCTestCase {
         XCTAssertEqual(graph.colors, ["merge": 0])
     }
 
+    @MainActor func testArcLeavesTwoGapsOnCrossedLaneAndNoneAtJunction() throws {
+        for (from, to) in [(0, 2), (2, 0)] {
+            let cell = CommitCell()
+            cell.frame = NSRect(x: 0, y: 0, width: 600, height: 28)
+            let row = HistoryGraph.Row(lane: from, through: [1, to], incoming: true, outgoing: [to], merge: false)
+            cell.configure(row, lanes: 3, head: false, refs: [], showTagNames: false, selected: false)
+            cell.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+            cell.cacheDisplay(in: cell.bounds, to: image)
+            let scale = image.pixelsHigh / 28
+            func gaps(on lane: Int) throws -> Int {
+                let x = (20 + 12 * lane) * scale
+                var count = 0, inGap = false
+                for y in 0..<image.pixelsHigh {
+                    let transparent = try XCTUnwrap(image.colorAt(x: x, y: y)).alphaComponent < 0.4
+                    if transparent && !inGap { count += 1 }
+                    inGap = transparent
+                }
+                return count
+            }
+            XCTAssertEqual(try gaps(on: 1), 2)
+            XCTAssertEqual(try gaps(on: to), 0)
+        }
+    }
+
+    func testCrossingsExcludeAdjacentAndHiddenLanes() {
+        let row = HistoryGraph.Row(lane: 1, through: [0, 2, 3], incoming: true, outgoing: [0, 2, 4], merge: true)
+        XCTAssertFalse(row.crossesThroughLane(to: 0))
+        XCTAssertFalse(row.crossesThroughLane(to: 2))
+        XCTAssertTrue(row.crossesThroughLane(to: 4))
+        XCTAssertFalse(row.crossesThroughLane(to: HistoryGraph.maxLanes))
+    }
+
     func testFilteredResultsDoNotInventParentEdges() {
         var graph = HistoryGraph()
         graph.append(commit("a", "missing"), filtered: true, labelled: false)
@@ -74,7 +107,7 @@ final class CommitHistoryTests: XCTestCase {
         var graph = HistoryGraph()
         graph.append(commit("a", "b", "c"), filtered: false, labelled: true)
         graph.append(commit("b", "c"), filtered: false, labelled: false)
-        cell.configure(graph.rows[0], lanes: 2, compact: true, head: false, refs: [ref], showTagNames: false, selected: false)
+        cell.configure(graph.rows[0], lanes: 2, head: false, refs: [ref], showTagNames: false, selected: false)
         cell.layoutSubtreeIfNeeded()
         let start = cell.name.frame.minX
         XCTAssertLessThan(cell.name.frame.maxX, cell.labels.frame.minX)
@@ -82,7 +115,7 @@ final class CommitHistoryTests: XCTestCase {
         XCTAssertEqual(cell.name.textColor, HistoryGraph.mergeText)
         cell.updateInk(selected: true)
         XCTAssertEqual(cell.name.textColor, .labelColor)
-        cell.configure(graph.rows[1], lanes: 2, compact: true, head: false, refs: [], showTagNames: false, selected: false)
+        cell.configure(graph.rows[1], lanes: 2, head: false, refs: [], showTagNames: false, selected: false)
         cell.layoutSubtreeIfNeeded()
         XCTAssertEqual(cell.name.frame.minX, start)
         XCTAssertEqual(cell.name.textColor, .labelColor)
