@@ -71,7 +71,7 @@ final class DirectoryTests: XCTestCase {
         XCTAssertEqual(base.path, "/dev/src")
         let titles = entries.map {
             WorktreeMenu.directoryTitle($0.root, relativeTo: base, repeated: $0.root.lastPathComponent == "app",
-                                        current: $0.root.path == "/dev/src-old/app", width: 300).string
+                                        width: 300).string
         }
         XCTAssertEqual(titles, ["app", "other", "group/topic", "../src-old/app", "../../tmp/checkout"])
         XCTAssertEqual(WorktreeMenu.baseDirectory(Array(entries[1...3])).path, "/dev")
@@ -79,18 +79,18 @@ final class DirectoryTests: XCTestCase {
 
     @MainActor func testWorktreeBranchKeepsTheFeatureNameWhenSpaceIsLimited() {
         let branch = "feature/editor/navigation"
-        XCTAssertEqual(WorktreeMenu.branchTitle(branch, current: true, width: 300).string, branch)
-        XCTAssertEqual(WorktreeMenu.branchTitle(branch, current: false, width: 110).string, "…/navigation")
-        XCTAssertEqual(WorktreeMenu.branchTitle("main", current: false, width: 110).string, "main")
+        XCTAssertEqual(WorktreeMenu.branchTitle(branch, width: 300).string, branch)
+        XCTAssertEqual(WorktreeMenu.branchTitle(branch, width: 110).string, "…/navigation")
+        XCTAssertEqual(WorktreeMenu.branchTitle("main", width: 110).string, "main")
     }
 
     @MainActor func testWorktreeMenuKeepsDistinctParentWhenShorteningAPath() {
         let root = URL(fileURLWithPath: "/dev/long-directory-name/worktrees/topic/app", isDirectory: true)
         let base = URL(fileURLWithPath: "/dev", isDirectory: true)
-        let title = WorktreeMenu.directoryTitle(root, relativeTo: base, repeated: true, current: false, width: 100)
+        let title = WorktreeMenu.directoryTitle(root, relativeTo: base, repeated: true, width: 100)
         XCTAssertEqual(title.string, "…/topic/app")
         let outside = WorktreeMenu.directoryTitle(root, relativeTo: base.appendingPathComponent("src"),
-                                                  repeated: true, current: false, width: 100)
+                                                  repeated: true, width: 100)
         XCTAssertEqual(outside.string, "../…/topic/app")
     }
 
