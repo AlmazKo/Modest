@@ -77,6 +77,13 @@ final class DirectoryTests: XCTestCase {
         XCTAssertEqual(WorktreeMenu.baseDirectory(Array(entries[1...3])).path, "/dev")
     }
 
+    @MainActor func testWorktreeBranchKeepsTheFeatureNameWhenSpaceIsLimited() {
+        let branch = "feature/editor/navigation"
+        XCTAssertEqual(WorktreeMenu.branchTitle(branch, current: true, width: 300).string, branch)
+        XCTAssertEqual(WorktreeMenu.branchTitle(branch, current: false, width: 110).string, "…/navigation")
+        XCTAssertEqual(WorktreeMenu.branchTitle("main", current: false, width: 110).string, "main")
+    }
+
     @MainActor func testWorktreeMenuKeepsDistinctParentWhenShorteningAPath() {
         let root = URL(fileURLWithPath: "/dev/long-directory-name/worktrees/topic/app", isDirectory: true)
         let base = URL(fileURLWithPath: "/dev", isDirectory: true)

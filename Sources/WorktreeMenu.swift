@@ -109,13 +109,20 @@ final class WorktreeMenu: NSViewController {
             let main = !item.linked
             let indent = list.childCount > 0 && !main ? TreeIcon.indent : 0
             let repeated = (names[item.root.lastPathComponent]?.count ?? 0) > 1
-            let title = Self.directoryTitle(item.root, relativeTo: base, repeated: repeated,
-                                            current: index == active, width: size.width - indent - 58)
-            let name = NSTextField(labelWithAttributedString: title)
-            name.lineBreakMode = .byTruncatingMiddle
-            name.maximumNumberOfLines = 1
-            let row = add(to: list, y: CGFloat(index) * Self.rowHeight, icon: main ? FileIcon.primaryWorktree : FileIcon.folder,
-                          name: name, item: item, current: index == active, indent: indent)
+            let current = index == active, width = size.width - indent - 58
+            let folder = main ? FileIcon.primaryWorktree : FileIcon.folder
+            let directory = label("", size: 11.5)
+            directory.attributedStringValue = Self.directoryTitle(item.root, relativeTo: base, repeated: repeated,
+                                                                 current: current, width: width, secondaryLine: !item.detached)
+            let reference = item.detached ? String(localized: .gitWorktreeDetached) + " · " + item.name : item.name
+            let ref = label(reference, size: 11.5, color: Self.secondary)
+            if !item.detached { ref.attributedStringValue = Self.branchTitle(reference, current: current, width: width) }
+            // Detached checkouts have no branch to distinguish them, so lead with the directory.
+            let row = add(to: list, y: CGFloat(index) * Self.rowHeight, icon: item.detached ? folder : FileIcon.branch,
+                          name: item.detached ? directory : ref, detail: item.detached ? (FileIcon.commit, ref) : (folder, directory),
+                          main: main, current: current, indent: indent)
+            let labels = item.detached ? [item.root.path, reference] : [reference, item.root.path]
+            row.setAccessibilityLabel((labels + (main ? [String(localized: .gitWorktreeMain)] : [])).joined(separator: ", "))
             row.choice = .folder(item.root)
             row.setAccessibilitySelected(index == active)
         }
@@ -144,20 +151,34 @@ final class WorktreeMenu: NSViewController {
         return base
     }
 
+    static func branchTitle(_ branch: String, current: Bool, width: CGFloat) -> NSAttributedString {
+        let title = NSMutableAttributedString(string: branch, attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: current ? .semibold : .medium),
+            .foregroundColor: NSColor.labelColor
+        ])
+        if let slash = branch.lastIndex(of: "/") {
+            let prefix = NSRange(branch.startIndex...slash, in: branch)
+            title.addAttributes([.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: secondary], range: prefix)
+            if title.size().width > width { title.replaceCharacters(in: prefix, with: "…/") }
+        }
+        return title
+    }
+
     // Keep the distinguishing parent legible when several directories have the repository's name.
-    static func directoryTitle(_ root: URL, relativeTo base: URL, repeated: Bool, current: Bool, width: CGFloat) -> NSAttributedString {
+    static func directoryTitle(_ root: URL, relativeTo base: URL, repeated: Bool, current: Bool, width: CGFloat,
+                               secondaryLine: Bool = false) -> NSAttributedString {
         let path = root.pathComponents, parent = base.pathComponents
         let shared = zip(path, parent).prefix { $0 == $1 }.count
         let up = parent.count - shared
         let parts = Array(path.dropFirst(shared))
         let focus = max(0, parts.count - (repeated ? 2 : 1))
-        let key = NSFont.systemFont(ofSize: 13, weight: current ? .semibold : .medium)
-        let context = NSFont.systemFont(ofSize: 12)
+        let context = NSFont.systemFont(ofSize: 11.5)
+        let key = secondaryLine ? context : NSFont.systemFont(ofSize: 12.5, weight: current ? .semibold : .medium)
         func title(from start: Int) -> NSAttributedString {
             let text = NSMutableAttributedString()
             func append(_ value: String, primary: Bool = false) {
                 text.append(NSAttributedString(string: value, attributes: [
-                    .foregroundColor: primary ? NSColor.labelColor : secondary,
+                    .foregroundColor: primary && !secondaryLine ? NSColor.labelColor : secondary,
                     .font: primary ? key : context
                 ]))
             }
@@ -193,8 +214,8 @@ final class WorktreeMenu: NSViewController {
 
     @discardableResult
     private func add(to parent: NSView, y: CGFloat, icon: NSImage?, name: NSTextField,
-                     item: Git.Checkout? = nil, current: Bool = false, indent: CGFloat = 0) -> Row {
-        let row = Row(frame: NSRect(x: 5 + indent, y: y, width: parent.bounds.width - 10 - indent, height: item == nil ? 27 : Self.rowHeight))
+                     detail: (NSImage, NSTextField)? = nil, main: Bool = false, current: Bool = false, indent: CGFloat = 0) -> Row {
+        let row = Row(frame: NSRect(x: 5 + indent, y: y, width: parent.bounds.width - 10 - indent, height: detail == nil ? 27 : Self.rowHeight))
         row.isBordered = false
         row.title = ""
         row.current = current
@@ -205,24 +226,19 @@ final class WorktreeMenu: NSViewController {
         let width = row.bounds.width, mid = row.bounds.midY
         if let icon {
             let image = NSImageView(image: icon)
-            image.contentTintColor = item?.linked == false ? .controlAccentColor : .secondaryLabelColor
-            image.frame = NSRect(x: 10, y: item == nil ? floor(mid - 8) : mid - 16, width: 16, height: 16)
+            image.contentTintColor = main ? .controlAccentColor : .secondaryLabelColor
+            image.frame = NSRect(x: 10, y: detail == nil ? floor(mid - 8) : mid - 16, width: 16, height: 16)
             row.addSubview(image)
         }
-        name.frame = NSRect(x: 33, y: item == nil ? floor(mid - 8) : mid - 17, width: width - 43, height: 18)
+        name.frame = NSRect(x: 33, y: detail == nil ? floor(mid - 8) : mid - 17, width: width - 43, height: 18)
         row.addSubview(name)
-        if let item {
-            let detail = item.detached ? String(localized: .gitWorktreeDetached) + " · " + item.name : item.name
-            let caption = item.linked ? "" : String(localized: .gitWorktreeMain)
-            row.setAccessibilityLabel([item.root.path, detail, caption].filter { !$0.isEmpty }.joined(separator: ", "))
-            let ref = NSImageView()
-            ref.image = item.detached ? FileIcon.commit : FileIcon.branch
-            ref.contentTintColor = .secondaryLabelColor
-            ref.frame = NSRect(x: 12, y: mid + 3, width: 12, height: 12)
-            row.addSubview(ref)
-            let branch = label(detail, size: 11.5, color: Self.secondary)
-            branch.frame = NSRect(x: 33, y: mid + 1, width: width - 43, height: 15)
-            row.addSubview(branch)
+        if let (icon, subtitle) = detail {
+            let image = NSImageView(image: icon)
+            image.contentTintColor = .secondaryLabelColor
+            image.frame = NSRect(x: 11, y: mid + 2, width: 14, height: 14)
+            row.addSubview(image)
+            subtitle.frame = NSRect(x: 33, y: mid + 1, width: width - 43, height: 15)
+            row.addSubview(subtitle)
         }
         parent.addSubview(row)
         rows.append(row)
