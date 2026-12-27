@@ -21,6 +21,21 @@ final class WorktreeMenu: NSViewController {
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
         var navigate: ((UInt16) -> Bool)?
+        var childCount = 0
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard childCount > 0 else { return }
+            let hair = 1 / (window?.backingScaleFactor ?? 2)
+            let x: CGFloat = 23
+            NSColor.labelColor.withAlphaComponent(0.18).setFill()
+            for i in 1...childCount {
+                let top = CGFloat(i) * rowHeight
+                let height = i == childCount ? 15 : rowHeight
+                NSRect(x: x, y: top, width: hair, height: height).fill()
+                NSRect(x: x, y: top + 15, width: TreeIcon.indent - 10, height: hair).fill()
+            }
+        }
+
         override func keyDown(with event: NSEvent) {
             if navigate?(event.keyCode) != true { super.keyDown(with: event) }
         }
@@ -50,6 +65,7 @@ final class WorktreeMenu: NSViewController {
         }
     }
 
+    private static let rowHeight: CGFloat = 46
     private let entries: [Git.Checkout]
     private let active: Int
     private let changedOnly: Bool
@@ -64,7 +80,7 @@ final class WorktreeMenu: NSViewController {
         self.changedOnly = changedOnly
         self.canFilter = canFilter
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = NSSize(width: max(288, width), height: min(124 + CGFloat(entries.count) * 46, height))
+        preferredContentSize = NSSize(width: max(288, width), height: min(124 + CGFloat(entries.count) * Self.rowHeight, height))
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -87,21 +103,24 @@ final class WorktreeMenu: NSViewController {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
-        let list = List(frame: NSRect(x: 0, y: 0, width: size.width, height: CGFloat(entries.count) * 46))
+        let list = List(frame: NSRect(x: 0, y: 0, width: size.width, height: CGFloat(entries.count) * Self.rowHeight))
+        // Linked worktrees are siblings. A bare repository may have no primary directory.
+        if entries.first?.linked == false { list.childCount = entries.count - 1 }
         scroll.documentView = list
         box.addSubview(scroll)
         let depth = base.pathComponents.count
         let names = Dictionary(grouping: entries, by: { $0.root.lastPathComponent })
         for (index, item) in entries.enumerated() {
             let main = !item.linked
+            let indent = list.childCount > 0 && !main ? TreeIcon.indent : 0
             let parts = Array(item.root.pathComponents.dropFirst(depth))
             let repeated = (names[item.root.lastPathComponent]?.count ?? 0) > 1
-            let title = Self.directoryTitle(parts, repeated: repeated, current: index == active, width: size.width - 58)
+            let title = Self.directoryTitle(parts, repeated: repeated, current: index == active, width: size.width - indent - 58)
             let name = NSTextField(labelWithAttributedString: title)
             name.lineBreakMode = .byTruncatingMiddle
             name.maximumNumberOfLines = 1
-            let row = add(to: list, y: CGFloat(index) * 46, icon: main ? FileIcon.primaryWorktree : FileIcon.folder,
-                          name: name, item: item, current: index == active)
+            let row = add(to: list, y: CGFloat(index) * Self.rowHeight, icon: main ? FileIcon.primaryWorktree : FileIcon.folder,
+                          name: name, item: item, current: index == active, indent: indent)
             row.choice = .folder(item.root)
             row.setAccessibilitySelected(index == active)
         }
@@ -168,8 +187,8 @@ final class WorktreeMenu: NSViewController {
 
     @discardableResult
     private func add(to parent: NSView, y: CGFloat, icon: NSImage?, name: NSTextField,
-                     item: Git.Checkout? = nil, current: Bool = false) -> Row {
-        let row = Row(frame: NSRect(x: 5, y: y, width: parent.bounds.width - 10, height: item == nil ? 27 : 46))
+                     item: Git.Checkout? = nil, current: Bool = false, indent: CGFloat = 0) -> Row {
+        let row = Row(frame: NSRect(x: 5 + indent, y: y, width: parent.bounds.width - 10 - indent, height: item == nil ? 27 : Self.rowHeight))
         row.isBordered = false
         row.title = ""
         row.current = current
