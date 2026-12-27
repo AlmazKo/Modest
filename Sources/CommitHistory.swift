@@ -138,7 +138,8 @@ final class CommitList: NSTableView {
     private(set) var loading = false
     private let root: URL, branch: String
     private let onReview: ([Git.Commit], [String]) -> Void
-    var onClose: (() -> Void)?
+    var onClose: ((_ accepted: Bool) -> Void)?
+    private var neighbor: Git.Commit?
     var contentForSnapshot: NSView? { panel.contentView }
 
     init(root: URL, branch: String, onReview: @escaping ([Git.Commit], [String]) -> Void) {
@@ -241,12 +242,33 @@ final class CommitList: NSTableView {
         panel.tint(like: field)
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
-        search()
+        if let neighbor {
+            self.neighbor = nil
+            if let row = commits.firstIndex(where: { $0.id == neighbor.id }) {
+                table.selectRowIndexes([row], byExtendingSelection: false)
+                table.scrollRowToVisible(row)
+            } else if commits.count == 1, commits[0].id.hasPrefix(field.stringValue.lowercased()), !field.stringValue.isEmpty {
+                // Follow a direct hash lookup, but keep a message search intact.
+                field.stringValue = neighbor.short
+                search()
+                return
+            }
+        }
+        if commits.isEmpty { search() }
+        else {
+            updateSelection()
+            scrolled()
+        }
     }
 
+    func follow(_ commit: Git.Commit) { neighbor = commit }
+
     func windowDidResignKey(_ notification: Notification) { close() }
-    func close() {
+    func close(accepted: Bool = false) {
         guard panel.parent != nil else { return }
+        if loading && !commits.isEmpty { hasMore = true }
+        loading = false
+        spinner.stopAnimation(nil)
         request?.cancel()
         countRequest?.cancel()
         request = nil
@@ -254,7 +276,7 @@ final class CommitList: NSTableView {
         table.clearFocus()
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
-        onClose?()
+        onClose?(accepted)
     }
 
     @objc private func toggleSidebar() {
@@ -496,12 +518,13 @@ final class CommitList: NSTableView {
         guard review.isEnabled, !table.selectedRowIndexes.isEmpty else { return }
         let selected = table.selectedRowIndexes.map { commits[$0] }
         let revisions = tips
-        close()
+        close(accepted: true)
         onReview(selected, revisions)
     }
 
     var summary: [String] {
-        [loading ? "loading" : status.stringValue] + commits.enumerated().map { "\(table.isRowSelected($0.offset) ? "*" : "-") \($0.element.short) \($0.element.subject)" }
+        let visible = table.rows(in: table.visibleRect)
+        return [loading ? "loading" : status.stringValue, "viewport \(visible.location) \(visible.length)"] + commits.enumerated().map { "\(table.isRowSelected($0.offset) ? "*" : "-") \($0.element.short) \($0.element.subject)" }
     }
     func debug(_ step: String) {
         if step == "review" { review.performClick(nil) }

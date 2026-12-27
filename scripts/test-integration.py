@@ -1730,6 +1730,44 @@ class TreeHeadTests(AppTestCase):
                                MODEST_FIND="historical")
         self.assertIn("@find historical | 1/1", state)
 
+    def test_review_reopens_filtered_history_and_can_replace_the_review(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.commit("Root")
+        self.fixture("a.txt", "a\n")
+        first = self.commit("Topic one")
+        self.fixture("b.txt", "b\n")
+        second = self.commit("Topic two")
+        self.git("branch", "topic")
+        self.fixture("c.txt", "c\n")
+        self.commit("Topic elsewhere")
+        start = (f"open:{self.folder},wait:branch,commits,wait:history,commits:ref:topic,wait:history,"
+                 "commits:Topic,wait:history,commits:select:2,commits:review,wait:patch,commits,wait:history")
+        _, state = self.launch(steps=start)
+        self.assertIn(f"@reference {first}\n", state)
+        self.assertIn(f"@commits * {first} Topic one", state)
+        self.assertIn(f"@commits - {second} Topic two", state)
+        self.assertNotIn("Topic elsewhere", state)
+        self.assertNotIn(" Root\n", state)
+        _, state = self.launch(steps=start + ",commits:esc,commits,wait:history,commits:select:1,commits:review,wait:patch")
+        self.assertIn(f"@reference {second}\n", state)
+        self.assertIn(f"@review {second} A b.txt", state)
+        self.assertNotIn("@commits ", state)
+
+    def test_review_reopens_scrolled_history_with_the_selected_range(self):
+        self.git("init", "-q", "-b", "fixture")
+        data = "".join(f"commit refs/heads/fixture\ncommitter Test <t@example.com> {1600000000+i} +0000\n"
+                       f"data 8\nRow {i:04d}\nM 100644 inline note.txt\ndata 5\n{i:04d}\n\n" for i in range(110))
+        subprocess.run(["git", "fast-import", "--quiet"], input=data.encode(), cwd=self.folder, check=True)
+        steps = (f"open:{self.folder},wait:branch,commits,wait:history,commits:bottom,wait:history,"
+                 "commits:bottom,wait:history,commits:select:105:106,commits:review,wait:patch,commits,wait:history")
+        _, state = self.launch(steps=steps)
+        rows = [line for line in state.splitlines() if line.startswith(("@commits -", "@commits *"))]
+        self.assertEqual(len(rows), 110)
+        self.assertEqual([i for i, line in enumerate(rows) if line.startswith("@commits *")], [104, 105])
+        first, count = next(line.split()[2:] for line in state.splitlines() if line.startswith("@commits viewport "))
+        self.assertGreater(int(first), 0)
+        self.assertEqual(int(first) + int(count), 110)
+
     def test_review_chevrons_follow_branch_after_hash_search(self):
         self.git("init", "-q", "-b", "fixture")
         data = "".join(f"commit refs/heads/fixture\ncommitter Test <t@example.com> {1600000000+i*86460} +0000\n"

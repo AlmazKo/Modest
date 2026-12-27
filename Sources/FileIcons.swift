@@ -346,6 +346,25 @@ enum FileIcon {
         line([(4, 2.5), (12, 2.5)])
     }
 
+    static let close = template("Close") {
+        line([(3.7, 3.7), (12.3, 12.3)])
+        line([(3.7, 12.3), (12.3, 3.7)])
+    }
+
+    static let info = template("Details") {
+        ring(8, 8, 6)
+        line([(8, 5), (8, 8.3)])
+        line([(8, 10.8), (8, 11)], width: 1.8)
+    }
+
+    static let previous = template("Previous") {
+        line([(10, 12.5), (5.5, 8), (10, 3.5)])
+    }
+
+    static let next = template("Next") {
+        line([(6, 12.5), (10.5, 8), (6, 3.5)])
+    }
+
     static let chevronUp = template("Expand") {
         line([(2, 5), (8, 11), (14, 5)], width: 2)
     }

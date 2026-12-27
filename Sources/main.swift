@@ -39,6 +39,7 @@ import AppKit
     private var watched = [String]()
     private var treeChanged = false
     private var commitHistory: CommitHistory?
+    private var reviewHistory: CommitHistory?
     private var review: CommitReview?
     private weak var beforeReview: NSResponder?
     private var tree: FileTreeController?
@@ -1150,11 +1151,15 @@ import AppKit
 
     private func showCommits() {
         guard let gitRoot, let branch, let folder, commitHistory == nil else { return }
-        let picker = CommitHistory(root: gitRoot, branch: branch) { [weak self] commits, tips in
+        let picker = reviewHistory ?? CommitHistory(root: gitRoot, branch: branch) { [weak self] commits, tips in
             guard let self, self.folder == folder, self.gitRoot == gitRoot, !commits.isEmpty else { return }
             self.startReview(commits, tips: tips, in: gitRoot)
         }
-        picker.onClose = { [weak self] in self?.commitHistory = nil }
+        picker.onClose = { [weak self] accepted in
+            guard let self else { return }
+            if accepted { reviewHistory = commitHistory }
+            commitHistory = nil
+        }
         commitHistory = picker
         picker.show(over: window)
     }
@@ -1164,6 +1169,7 @@ import AppKit
         let mode = CommitReview(root: repository, commits: commits, tree: tree)
         mode.onNavigate = { [weak self] commit in
             guard let self, self.gitRoot == repository else { return }
+            self.reviewHistory?.follow(commit)
             self.startReview([commit], tips: tips, in: repository)
         }
         mode.onDone = { [weak self] in self?.endReview() }
@@ -1211,6 +1217,7 @@ import AppKit
 
     private func endReview() {
         commitHistory?.close()
+        reviewHistory = nil
         guard review != nil else { return }
         let wasShowingDiff = root.review != nil
         hideDiff()

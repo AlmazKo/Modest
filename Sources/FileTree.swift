@@ -94,7 +94,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     var onHistory: (() -> Void)?
     @objc func showHistory() { onHistory?() }
     func pressHistory() {
-        if let review { review.reference.performClick(nil) }
+        if let review { review.historyButton.performClick(nil) }
         else { historyButton.performClick(nil) }
     }
 

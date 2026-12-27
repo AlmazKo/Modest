@@ -74,7 +74,8 @@ private struct CommitTree: Sendable {
     var onNavigate: ((Git.Commit) -> Void)?
     let caption = NSTextField(wrappingLabelWithString: "")
     private let infoButton = NSButton()
-    let exitReviewButton = RoundButton(symbol: "xmark", label: String(localized: .gitExitReview), flat: true, weight: .regular, showsHover: false)
+    let historyButton = RoundButton(icon: FileIcon.history, label: String(localized: .gitHistory), flat: true, showsHover: false)
+    let exitReviewButton = RoundButton(icon: FileIcon.close, label: String(localized: .gitExitReview), flat: true, showsHover: false)
     let navigation = BottomBar(frame: .zero)
     private var details = [String: Git.CommitDetails]()
     private var infoDrop: Popup.Drop?
@@ -139,8 +140,8 @@ private struct CommitTree: Sendable {
         super.init()
         diff.readOnly = true
         diff.contextMenu = { [weak self] in self?.textMenu() }
-        prepareArrow(back, symbol: "chevron.left", label: String(localized: .gitPreviousFile), action: #selector(previous), width: 21)
-        prepareArrow(next, symbol: "chevron.right", label: String(localized: .gitNextFile), action: #selector(forward), width: 21)
+        prepareArrow(back, icon: FileIcon.previous, label: String(localized: .gitPreviousFile), action: #selector(previous), width: 21)
+        prepareArrow(next, icon: FileIcon.next, label: String(localized: .gitNextFile), action: #selector(forward), width: 21)
         caption.font = .systemFont(ofSize: 12)
         caption.maximumNumberOfLines = commits.count == 1 ? 2 : 1
         caption.lineBreakMode = .byWordWrapping
@@ -201,13 +202,12 @@ private struct CommitTree: Sendable {
         }
     }
 
-    private func prepareArrow(_ button: NSButton, symbol: String, label: String, action: Selector, width: CGFloat) {
+    private func prepareArrow(_ button: NSButton, icon: NSImage, label: String, action: Selector, width: CGFloat) {
         button.isBordered = false
         button.bezelStyle = .regularSquare
-        button.image = FindToolbar.symbol(symbol, label, size: 10)
+        button.image = icon
         button.imagePosition = .imageOnly
         button.setAccessibilityLabel(label)
-        button.toolTip = label
         button.target = self
         button.action = action
         button.isEnabled = false
@@ -217,14 +217,16 @@ private struct CommitTree: Sendable {
 
     private func prepareFooter(_ tree: FileTreeController) {
         footer.translatesAutoresizingMaskIntoConstraints = false
-        for view in [navigation, older, reference, newer, date, caption, infoButton, exitReviewButton] as [NSView] {
+        for view in [navigation, older, reference, newer, date, caption, infoButton, historyButton, exitReviewButton] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(view)
         }
-        exitReviewButton.toolTip = String(localized: .gitExitHelp)
+        historyButton.target = tree
+        historyButton.action = #selector(FileTreeController.showHistory)
+        exitReviewButton.setAccessibilityHelp(String(localized: .gitExitHelp))
         exitReviewButton.target = self
         exitReviewButton.action = #selector(finish)
-        infoButton.image = FindToolbar.symbol("info.circle", String(localized: .gitDetails), size: 12)
+        infoButton.image = FileIcon.info
         infoButton.imagePosition = .imageOnly
         infoButton.contentTintColor = .secondaryLabelColor
         infoButton.setAccessibilityLabel(String(localized: .gitDetails))
@@ -237,12 +239,12 @@ private struct CommitTree: Sendable {
             button.heightAnchor.constraint(equalToConstant: 20).isActive = true
         }
         let range = commits.count > 1
-        for (button, symbol, label) in [(older, "chevron.left", String(localized: .gitPreviousCommit)), (newer, "chevron.right", String(localized: .gitNextCommit))] {
-            prepareArrow(button, symbol: symbol, label: label, action: #selector(navigate(_:)), width: range ? 16 : 18)
+        for (button, icon, label) in [(older, FileIcon.previous, String(localized: .gitPreviousCommit)), (newer, FileIcon.next, String(localized: .gitNextCommit))] {
+            prepareArrow(button, icon: icon, label: label, action: #selector(navigate(_:)), width: 16)
         }
         let hash = range ? commits[commits.count - 1].short + "…" + commits[0].short : commits[0].short
         reference.attributedTitle = NSAttributedString(string: hash, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: range ? 10 : 11.5, weight: .medium),
+            .font: NSFont.monospacedSystemFont(ofSize: range ? 10 : 10.5, weight: .medium),
             .foregroundColor: NSColor.controlAccentColor
         ])
         reference.cell?.lineBreakMode = .byTruncatingMiddle
@@ -252,8 +254,7 @@ private struct CommitTree: Sendable {
         reference.target = tree
         reference.action = #selector(FileTreeController.showHistory)
         reference.setAccessibilityLabel(String(localized: .gitHistory) + ", " + hash)
-        reference.toolTip = String(localized: .gitHistory) + "\n" + commits.map { $0.short + "  " + $0.subject }.joined(separator: "\n")
-        date.font = .monospacedDigitSystemFont(ofSize: range ? 9 : 11, weight: .regular)
+        date.font = .monospacedDigitSystemFont(ofSize: range ? 9 : 10, weight: .regular)
         date.textColor = .secondaryLabelColor
         date.alignment = .right
         date.lineBreakMode = .byWordWrapping
@@ -273,8 +274,10 @@ private struct CommitTree: Sendable {
             newer.centerYAnchor.constraint(equalTo: older.centerYAnchor),
             newer.trailingAnchor.constraint(lessThanOrEqualTo: date.leadingAnchor, constant: -3),
             date.centerYAnchor.constraint(equalTo: older.centerYAnchor),
-            date.widthAnchor.constraint(greaterThanOrEqualToConstant: range ? 56 : 68),
-            date.trailingAnchor.constraint(equalTo: exitReviewButton.leadingAnchor, constant: -5),
+            date.widthAnchor.constraint(greaterThanOrEqualToConstant: range ? 56 : 61),
+            date.trailingAnchor.constraint(equalTo: historyButton.leadingAnchor, constant: -2),
+            historyButton.trailingAnchor.constraint(equalTo: exitReviewButton.leadingAnchor, constant: -1),
+            historyButton.centerYAnchor.constraint(equalTo: navigation.centerYAnchor),
             exitReviewButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -6),
             exitReviewButton.centerYAnchor.constraint(equalTo: navigation.centerYAnchor),
             caption.topAnchor.constraint(equalTo: footer.topAnchor, constant: 8),
