@@ -93,11 +93,6 @@ final class WorktreeMenu: NSViewController {
         let heading = label(String(localized: .gitWorktrees), size: 11.5, weight: .semibold, color: .secondaryLabelColor)
         heading.frame.origin = NSPoint(x: 15, y: 9)
         box.addSubview(heading)
-        let base = Self.baseDirectory(entries)
-        let name = label((base.path as NSString).abbreviatingWithTildeInPath, size: 11.5, color: .secondaryLabelColor)
-        name.frame.size.width = min(name.frame.width, size.width - heading.frame.maxX - 28)
-        name.frame.origin = NSPoint(x: size.width - 15 - name.frame.width, y: 9)
-        box.addSubview(name)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: size.width, height: size.height - 124))
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -108,6 +103,7 @@ final class WorktreeMenu: NSViewController {
         if entries.first?.linked == false { list.childCount = entries.count - 1 }
         scroll.documentView = list
         box.addSubview(scroll)
+        let base = Self.baseDirectory(entries)
         let names = Dictionary(grouping: entries, by: { $0.root.lastPathComponent })
         for (index, item) in entries.enumerated() {
             let main = !item.linked
