@@ -93,7 +93,7 @@ final class WorktreeMenu: NSViewController {
         let heading = label(String(localized: .gitWorktrees), size: 11.5, weight: .semibold, color: .secondaryLabelColor)
         heading.frame.origin = NSPoint(x: 15, y: 9)
         box.addSubview(heading)
-        let base = Self.commonParent(entries.map(\.root))
+        let base = Self.baseDirectory(entries)
         let name = label((base.path as NSString).abbreviatingWithTildeInPath, size: 11.5, color: .secondaryLabelColor)
         name.frame.size.width = min(name.frame.width, size.width - heading.frame.maxX - 28)
         name.frame.origin = NSPoint(x: size.width - 15 - name.frame.width, y: 9)
@@ -108,14 +108,13 @@ final class WorktreeMenu: NSViewController {
         if entries.first?.linked == false { list.childCount = entries.count - 1 }
         scroll.documentView = list
         box.addSubview(scroll)
-        let depth = base.pathComponents.count
         let names = Dictionary(grouping: entries, by: { $0.root.lastPathComponent })
         for (index, item) in entries.enumerated() {
             let main = !item.linked
             let indent = list.childCount > 0 && !main ? TreeIcon.indent : 0
-            let parts = Array(item.root.pathComponents.dropFirst(depth))
             let repeated = (names[item.root.lastPathComponent]?.count ?? 0) > 1
-            let title = Self.directoryTitle(parts, repeated: repeated, current: index == active, width: size.width - indent - 58)
+            let title = Self.directoryTitle(item.root, relativeTo: base, repeated: repeated,
+                                            current: index == active, width: size.width - indent - 58)
             let name = NSTextField(labelWithAttributedString: title)
             name.lineBreakMode = .byTruncatingMiddle
             name.maximumNumberOfLines = 1
@@ -138,17 +137,23 @@ final class WorktreeMenu: NSViewController {
         add(to: box, y: size.height - 32, icon: FileIcon.history, name: label(String(localized: .gitHistoryMenu), size: 13)).choice = .history
     }
 
-    static func commonParent(_ roots: [URL]) -> URL {
-        var base = roots[0].deletingLastPathComponent()
-        for root in roots.dropFirst() {
-            let parent = root.deletingLastPathComponent().pathComponents
+    static func baseDirectory(_ entries: [Git.Checkout]) -> URL {
+        var base = entries[0].root.deletingLastPathComponent()
+        // Only a list without a primary checkout needs a common ancestor.
+        if !entries[0].linked { return base }
+        for item in entries.dropFirst() {
+            let parent = item.root.deletingLastPathComponent().pathComponents
             while !parent.starts(with: base.pathComponents) { base.deleteLastPathComponent() }
         }
         return base
     }
 
     // Keep the distinguishing parent legible when several directories have the repository's name.
-    static func directoryTitle(_ parts: [String], repeated: Bool, current: Bool, width: CGFloat) -> NSAttributedString {
+    static func directoryTitle(_ root: URL, relativeTo base: URL, repeated: Bool, current: Bool, width: CGFloat) -> NSAttributedString {
+        let path = root.pathComponents, parent = base.pathComponents
+        let shared = zip(path, parent).prefix { $0 == $1 }.count
+        let up = parent.count - shared
+        let parts = Array(path.dropFirst(shared))
         let focus = max(0, parts.count - (repeated ? 2 : 1))
         let key = NSFont.systemFont(ofSize: 13, weight: current ? .semibold : .medium)
         let context = NSFont.systemFont(ofSize: 12)
@@ -160,6 +165,11 @@ final class WorktreeMenu: NSViewController {
                     .font: primary ? key : context
                 ]))
             }
+            if parts.isEmpty {
+                append(up == 0 ? "." : String(repeating: "../", count: up - 1) + "..", primary: true)
+                return text
+            }
+            if up > 0 { append(String(repeating: "../", count: up)) }
             if start > 0 { append("…") }
             for i in start..<parts.count {
                 if i > 0 { append("/") }

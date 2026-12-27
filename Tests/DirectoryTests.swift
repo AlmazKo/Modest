@@ -62,20 +62,29 @@ final class DirectoryTests: XCTestCase {
         }
     }
 
-    @MainActor func testWorktreeMenuUsesOnlySharedDirectoryComponentsAsHeading() {
-        let paths = ["/projects/app", "/projects/worktrees/topic/app", "/projects/other/app"]
-        let roots = paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        XCTAssertEqual(WorktreeMenu.commonParent(roots).path, "/projects")
-        let other = URL(fileURLWithPath: "/projects-old/app", isDirectory: true)
-        XCTAssertEqual(WorktreeMenu.commonParent(roots + [other]).path, "/")
+    @MainActor func testWorktreePathsStayRelativeToThePrimaryDirectoryParent() {
+        let paths = ["/dev/src/app", "/dev/src/other", "/dev/src/group/topic", "/dev/src-old/app", "/tmp/checkout"]
+        let entries = paths.enumerated().map { index, path in
+            Git.Checkout(root: URL(fileURLWithPath: path, isDirectory: true), name: "test", linked: index != 0, detached: false)
+        }
+        let base = WorktreeMenu.baseDirectory(entries)
+        XCTAssertEqual(base.path, "/dev/src")
+        let titles = entries.map {
+            WorktreeMenu.directoryTitle($0.root, relativeTo: base, repeated: $0.root.lastPathComponent == "app",
+                                        current: $0.root.path == "/dev/src-old/app", width: 300).string
+        }
+        XCTAssertEqual(titles, ["app", "other", "group/topic", "../src-old/app", "../../tmp/checkout"])
+        XCTAssertEqual(WorktreeMenu.baseDirectory(Array(entries[1...3])).path, "/dev")
     }
 
     @MainActor func testWorktreeMenuKeepsDistinctParentWhenShorteningAPath() {
-        let title = WorktreeMenu.directoryTitle(["long-directory-name", "worktrees", "topic", "app"],
-                                                 repeated: true, current: false, width: 100)
+        let root = URL(fileURLWithPath: "/dev/long-directory-name/worktrees/topic/app", isDirectory: true)
+        let base = URL(fileURLWithPath: "/dev", isDirectory: true)
+        let title = WorktreeMenu.directoryTitle(root, relativeTo: base, repeated: true, current: false, width: 100)
         XCTAssertEqual(title.string, "…/topic/app")
-        let main = WorktreeMenu.directoryTitle(["app"], repeated: true, current: true, width: 100)
-        XCTAssertEqual(main.string, "app")
+        let outside = WorktreeMenu.directoryTitle(root, relativeTo: base.appendingPathComponent("src"),
+                                                  repeated: true, current: false, width: 100)
+        XCTAssertEqual(outside.string, "../…/topic/app")
     }
 
     func testWorktreeListKeepsGitOrderPathsAndFullBranchNames() {
