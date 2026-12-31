@@ -82,6 +82,8 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     /// gutter shows changes since the last commit; without, nothing.
     private var baseline: TextLines?
     private var baselineMarks: [UInt8]?
+    var unchangedFromHead: Bool { baselineMarks?.allSatisfy { $0 == 0 } == true }
+    var onComparison: (() -> Void)?
     private var diffRequest = 0
     /// Syntax errors, as IDEA shows them: a red wave under each, a mark on the right edge, and the one at the
     /// caret spelled out. Found half a second after the typing stops; until then the line being typed shows none.
@@ -519,6 +521,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     /// when a queued redraw runs.
     func discard() {
         onSuspend = nil
+        onComparison = nil
         onChange = nil; onMatchesChange = nil; onErrorStatus = nil; onCaret = nil
         navigationPlace = nil; onNavigate = nil; onChoose = nil; onJump = nil
         searcher = nil
@@ -1257,7 +1260,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
                     }
                 }
                 // Lines that are gone: a short bar across the mark's column where they were.
-                let gone = theme.fg & 0x00FF_FFFF | 0x8000_0000, t = max(2, Int(2 * scale))
+                let gone = theme.error, t = max(2, Int(2 * scale))
                 if mark & LineDiff.deletedAbove != 0 { rect(markX - bw, y - t / 2, 2 * bw, t, gone) }
                 if mark & LineDiff.deletedBelow != 0 { rect(markX - bw, y + h - t / 2, 2 * bw, t, gone) }
             }
@@ -1508,6 +1511,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     private func foldDefaults() {
         guard excerpt == nil, case .code = highlighter.language else { return }
         folds = foldScanner.defaults(imports: Settings.foldImports, comments: Settings.foldComments)
+        for i in folds.indices { folds[i].automatic = true }
         if !folds.isEmpty { wrapDirty = true }
     }
 
@@ -1604,7 +1608,8 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         if over {
             let line = pos(for: event).line
             let pressable = abs(px - foldX) <= atlas.cellW && (foldEnd(line) != nil || folds.contains { $0.head == line } || swatch(line) != nil)
-            (pressable ? NSCursor.pointingHand : NSCursor.arrow).set()
+            let change = changeLine(at: convert(event.locationInWindow, from: nil), line: line)
+            (pressable || change != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
         } else {
             let over = overScrollBar(event)
             if over != self.bar.hover { self.bar.hover = over; redraw() }
@@ -1772,11 +1777,12 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     /// Debug: what a click on a line's chevron does (1-based line), and a scroll to a line without moving the caret.
-    /// A real click on the chevron of `line`, sent through the event queue.
-    func debugClick(_ line: Int) {
+    /// A real click on the chevron or the upper half of the deletion mark, sent through the event queue.
+    func debugClick(_ line: Int, deletion: Bool = false) {
         guard let window else { return }
-        let y = CGFloat(rowTop(line - 1) * atlas.cellH - scrollY + atlas.cellH / 2) / scale
-        let at = convert(NSPoint(x: CGFloat(foldX) / scale, y: y), to: nil)
+        let y = CGFloat(rowTop(line - 1) * atlas.cellH - scrollY + (deletion ? -1 : atlas.cellH / 2)) / scale
+        let x = deletion ? gutterRule - atlas.cellW / 2 : foldX
+        let at = convert(NSPoint(x: CGFloat(x) / scale, y: y), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
         }
@@ -1898,6 +1904,16 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     }
 
     // MARK: Change peek
+
+    private func changeLine(at point: NSPoint, line: Int) -> Int? {
+        let x = Int(point.x * scale)
+        guard patch == nil, x < gutterW, x >= gutterRule - 3 * atlas.cellW / 2 else { return nil }
+        // The red stroke straddles the boundary. Its upper half belongs to the deletion too.
+        let next = line + 1
+        if next < buffer.lines.count, mark(next) & LineDiff.deletedAbove != 0,
+           abs(rowTop(next) * atlas.cellH - scrollY - Int(point.y * scale)) <= Int(3 * scale) { return next }
+        return mark(line) == 0 ? nil : line
+    }
 
     private var peek: ChangePeek?
     private var peekHunk: LineDiff.Hunk?
@@ -2056,8 +2072,10 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
 
     /// The file as committed (nil: not in git), to mark changes against.
     func setBaseline(_ lines: TextLines?) {
+        closePeek()
         baseline = lines
-        if lines == nil { baselineMarks = nil; diffRequest += 1; redraw() } else { compare(after: 0) }
+        baselineMarks = nil
+        if lines == nil { diffRequest += 1; redraw() } else { compare(after: 0) }
     }
 
     /// The right click's menu, made as it opens.
@@ -2089,6 +2107,16 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
                 DispatchQueue.main.async {
                     guard request == self.diffRequest, marks.count == self.buffer.lines.count else { return }
                     self.baselineMarks = marks
+                    // The initial folds were chosen before Git finished. Respect manual folds.
+                    if self.folds.contains(where: \.automatic) {
+                        let keep = self.folds.filter { fold in
+                            !fold.automatic || !marks[fold.head...fold.last].contains(where: { $0 != 0 })
+                        }
+                        if keep.count != self.folds.count {
+                            self.refold(keeping: self.place.top) { self.folds = keep }
+                        }
+                    }
+                    self.onComparison?()
                     self.redraw()
                 }
             }
@@ -2109,7 +2137,7 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
             let shift = newEnd.line - oldEnd.line
             folds = folds.compactMap { f in
                 if f.last < start.line || (f.head == start.line && shift == 0 && oldEnd.line == start.line) { return f }
-                if f.head > oldEnd.line { return Fold(head: f.head + shift, last: f.last + shift) }
+                if f.head > oldEnd.line { return Fold(head: f.head + shift, last: f.last + shift, automatic: f.automatic) }
                 return nil
             }
         }
@@ -3592,7 +3620,12 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
         }
         let p = pos(for: event)
         // In the gutter a click folds or opens the block that begins on that line; so does one on the "…" of a folded line.
-        let px = Int(convert(event.locationInWindow, from: nil).x * scale)
+        let point = convert(event.locationInWindow, from: nil)
+        let px = Int(point.x * scale)
+        if let line = changeLine(at: point, line: p.line) {
+            showChange(at: line)
+            return
+        }
         if folds.contains(where: { $0.head == p.line }), px < gutterW || px > gutterW - scrollX + (buffer.visualCol(Pos(p.line, buffer.lines[p.line].count)) + 1) * atlas.cellW {
             unfold(p.line)
             return
@@ -3601,9 +3634,6 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
             guard patch == nil else { return }
             if abs(px - foldX) <= atlas.cellW {
                 if foldEnd(p.line) != nil { fold(p.line) } else if swatch(p.line) != nil { pickColor(line: p.line) }
-            } else if px >= gutterRule - 3 * atlas.cellW / 2, mark(p.line) != 0 {   // on the change mark: what was there
-                showChange(at: p.line)
-                return
             }
             closePeek()
             return

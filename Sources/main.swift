@@ -299,6 +299,8 @@ import AppKit
                     if let row = Int(step.dropFirst(8)) { outline.pick(row: row) }
                 } else if step.hasPrefix("click:") {
                     editor.debugClick(Int(step.dropFirst(6)) ?? 1)
+                } else if step.hasPrefix("deletion:") {
+                    editor.debugClick(Int(step.dropFirst(9)) ?? 1, deletion: true)
                 } else if step.hasPrefix("open:") {
                     open(URL(fileURLWithPath: String(step.dropFirst(5))))
                 } else if step.hasPrefix("preview:") {
@@ -517,6 +519,7 @@ import AppKit
                     }
                     menu += "@title \(window.title) | \(find?.tabs.status?.string ?? "")\n@tabs \(find?.tabs.summary ?? "")\n"
                     if let bar = root.status { menu += "@status \(bar.summary)\n" }
+                    if let move = root.move { menu += "@move \(move.inferred ? "possible" : "confirmed") \(move.from) -> \(move.to)\n@moveLabel \(root.moveLabel.stringValue)\n" }
                     menu += "@subtitle \(window.subtitle)\n@encoding \(doc.encoding.name)\(editor.readOnly ? " read-only" : "")\n"
                     if choicePopover.isShown { for row in choices.rows { menu += "@choice \(row)\n" } }
                     for line in Popup.Question.asked { menu += "@asked \(line)\n" }
@@ -597,6 +600,10 @@ import AppKit
 
     private func wire(_ d: Doc) {
         d.editor.onSuspend = { [weak d] in d?.committed = nil }
+        d.editor.onComparison = { [weak self, weak d] in
+            guard let self, d === self.doc else { return }
+            self.root.updateMoveLabel()
+        }
         d.editor.onCancel = { [weak self] in
             if self?.find?.isActive == true { self?.find?.close() }
             else if self?.review != nil { self?.endReview() }
@@ -1590,16 +1597,18 @@ import AppKit
         gitRequest += 1
         if whole { gitStale = true }
         let request = gitRequest, d = doc, file = url, folder = folder, known = committed, stale = gitStale, last = gitRoot, encoding = doc.encoding
+        let cached = tree?.workingStatus
         // A decoded HEAD and a whole-file diff would defeat the indexed buffer.
         let compare = loading == nil && !editor.buffer.lines.indexed
         Git.queue.async { [self] in
             let fileRoot = file.flatMap { Git.root(of: $0.deletingLastPathComponent()) }
             let folderRoot = folder.flatMap { Git.root(of: $0) }
-            let head = compare ? file.flatMap { f in fileRoot.flatMap { Git.head(of: f, root: $0) } } : nil
-            let lines = head != known ? head.flatMap { TextBuffer.decode($0, as: encoding)?.buffer.lines } : nil   // HEAD holds the same bytes
             // With a folder open, only its repository determines the branch shown in the sidebar.
             let top = folder != nil ? folderRoot : fileRoot, everything = stale || top != last
-            let status = everything ? folderRoot.flatMap { Git.status(root: $0) } : nil
+            let status = everything ? folderRoot.flatMap { Git.status(root: $0) } : cached
+            let version = compare ? file.flatMap { f in fileRoot.map { Git.baseline(of: f, root: $0, status: $0 == folderRoot ? status : nil) } } : nil
+            let head = version?.data
+            let lines = head != known ? head.flatMap { TextBuffer.decode($0, as: encoding)?.buffer.lines } : nil
             let checkout = everything ? top.flatMap { Git.checkout(root: $0) } : nil
             DispatchQueue.main.async { [self] in
                 guard request == gitRequest else { return }   // (what was not read stays stale for the request that is current)
@@ -1607,6 +1616,7 @@ import AppKit
                     d.committed = head
                     d.editor.setBaseline(lines)
                 }
+                root.move = version?.move
                 guard everything else { return }
                 gitStale = false
                 gitRoot = top
@@ -1909,6 +1919,7 @@ import AppKit
         doc.htmlOptions = .init()
         url = u
         onDisk = snapshot.stamp; declined = nil
+        root.move = nil
         doc.encoding = text.encoding
         editor.load(text.buffer, language: Language(url: u, lines: text.buffer.lines, bytes: data.count), partial: staged)
         editor.readOnly = !text.exact

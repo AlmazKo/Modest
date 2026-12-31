@@ -1229,6 +1229,7 @@ enum GitColors {
         }
     }
     static let added = adaptive(0x1A7F37, 0x3FB950), modified = adaptive(0x2860B0, 0x58A6FF), deleted = adaptive(0xB42318, 0xF85149)
+    static let moved = adaptive(0x7051A1, 0xBC9AEA)
 }
 
 /// What a search found, marked as IDEA marks it: black on yellow, the same on a chosen row and in the dark —
@@ -1253,6 +1254,8 @@ final class FileCell: NSTableCellView {
     private let name = NSTextField(labelWithString: "")
     private let meta = NSTextField(labelWithString: "")
     private let mark = NSTextField(labelWithString: "")
+    private var moveArrow: NSImageView?
+    private var showsMove = false
     private let dot = NSView()
 
     static func format(_ bytes: Int64) -> String {
@@ -1271,6 +1274,7 @@ final class FileCell: NSTableCellView {
     }
 
     func beginRename(delegate: NSTextFieldDelegate, of plain: String) {
+        moveArrow?.isHidden = true
         name.stringValue = plain   // a compacted row shows a path; it is its last folder that is renamed
         name.isEditable = true
         showRootButton(false)
@@ -1407,6 +1411,7 @@ final class FileCell: NSTableCellView {
         iconColor = look.tint
         markColor = .secondaryLabelColor
         mark.stringValue = ""
+        showsMove = false
         dot.isHidden = true
         beforeMeta.constant = 0
         beforeMark.constant = 0
@@ -1428,7 +1433,14 @@ final class FileCell: NSTableCellView {
         let letter = node.isDirectory ? nil : revisionMark ?? status?.mark(of: node.path)
         // A folder takes the colour of what changed inside it, as git status lists it: green when all of it is new.
         let change = node.isDirectory ? status?.folderMark(of: node.path) : letter
-        let color: NSColor? = change.map { $0 == "A" || $0 == "?" ? GitColors.added : $0 == "D" || $0 == "U" ? GitColors.deleted : GitColors.modified }
+        let color: NSColor? = change.map {
+            switch $0 {
+            case "A", "?": GitColors.added
+            case "D", "U": GitColors.deleted
+            case "R": GitColors.moved
+            default: GitColors.modified
+            }
+        }
         // A name can hold a line break (a script's slip makes such a folder): shown as a mark, on the one line a row has.
         shownName = label.contains(where: \.isNewline) ? String(label.map { $0.isNewline ? "⏎" : $0 }) : label
         // Every file reads the same, whatever is in it; only what git ignores (build output, caches) is paler.
@@ -1448,10 +1460,24 @@ final class FileCell: NSTableCellView {
         meta.toolTip = node.modified.map { $0.formatted(date: .abbreviated, time: .shortened) }
         // The letters and dots are there only when asked for; without them their gutter is the name's.
         let marks = Settings.treeGitMarks
+        let moved = !marks && letter == "R"
+        if moved && moveArrow == nil {
+            let image = NSImageView(image: FileIcon.moved)
+            image.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(image)
+            NSLayoutConstraint.activate([
+                image.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: 3),
+                image.centerYAnchor.constraint(equalTo: centerYAnchor),
+                image.widthAnchor.constraint(equalToConstant: 13),
+                image.heightAnchor.constraint(equalToConstant: 13),
+            ])
+            moveArrow = image
+        }
+        showsMove = moved
         mark.stringValue = marks ? letter.map(String.init) ?? "" : ""
         dot.isHidden = !(marks && node.isDirectory && status?.hasChanges(folder: node.path) == true)
         let sized = !meta.stringValue.isEmpty, marked = marks && (letter != nil || !dot.isHidden)
-        if !node.isDirectory { beforeMeta.constant = sized ? 8 : marked ? 4 : 0 }
+        if !node.isDirectory { beforeMeta.constant = (sized ? 8 : marked ? 4 : 0) + (moved ? 16 : 0) }
         beforeMark.constant = marks && sized ? 4 : 0
         markWidth.constant = marks && (sized || marked) ? 14 : 0   // (a file with a size keeps the gutter, so the sizes line up)
         paint()
@@ -1498,6 +1524,8 @@ final class FileCell: NSTableCellView {
         icon.contentTintColor = selected ? .white : iconColor
         meta.textColor = selected ? NSColor.white.withAlphaComponent(0.85) : .secondaryLabelColor
         mark.textColor = selected ? .white : markColor
+        moveArrow?.isHidden = !showsMove || name.isEditable
+        moveArrow?.contentTintColor = selected ? .white : GitColors.moved
         dot.layer?.backgroundColor = (selected ? NSColor.white : markColor ?? GitColors.modified).cgColor
     }
 }

@@ -8,6 +8,7 @@ final class RootView: NSView {
         didSet {
             guard editor !== oldValue else { return }
             oldValue.removeFromSuperview()
+            move = nil
             addSubview(editor, positioned: .below, relativeTo: bar)
             editor.isHidden = review != nil || notice != nil || table != nil
             arrange()
@@ -28,6 +29,39 @@ final class RootView: NSView {
         }
     }
     var topInset: CGFloat = 0 { didSet { arrange() } }
+    let moveLabel = NSTextField(labelWithString: "")
+    var move: Git.Move? {
+        didSet {
+            guard move != oldValue else { return }
+            if move != nil {
+                updateMoveLabel()
+                moveLabel.lineBreakMode = .byTruncatingMiddle
+                moveLabel.maximumNumberOfLines = 1
+                addSubview(moveLabel)
+            } else {
+                moveLabel.removeFromSuperview()
+            }
+            arrange()
+        }
+    }
+
+    func updateMoveLabel() {
+        guard let move else { return }
+        let caption = move.inferred ? String(localized: .gitPossibleMove) : String(localized: .gitMoved)
+        let text = NSMutableAttributedString(string: caption + "   ", attributes: [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: GitColors.moved
+        ])
+        func append(_ value: String, _ color: NSColor) {
+            text.append(NSAttributedString(string: value.replacingOccurrences(of: "\n", with: "⏎"), attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: color
+            ]))
+        }
+        append(move.from + "  →  ", .secondaryLabelColor)
+        append(move.to, .labelColor)
+        if editor.unchangedFromHead { append("   ·   " + String(localized: .gitNoText), .secondaryLabelColor) }
+        moveLabel.attributedStringValue = text
+    }
+
     /// The find strip: under the toolbar, on the same blurred bar, which grows to hold it.
     var strip: NSView? {
         didSet {
@@ -154,6 +188,13 @@ final class RootView: NSView {
         if let strip {
             place(strip, NSRect(x: 0, y: top, width: bounds.width, height: FindToolbar.stripHeight))
             top += FindToolbar.stripHeight
+        }
+        if move != nil {
+            moveLabel.isHidden = review != nil || notice != nil || table != nil
+            if !moveLabel.isHidden {
+                place(moveLabel, NSRect(x: 12, y: top + 5, width: max(0, bounds.width - 24), height: 17))
+                top += 26
+            }
         }
         if let field = noticeField, review == nil {
             let height = field.intrinsicContentSize.height

@@ -1362,6 +1362,112 @@ class TreeHeadTests(AppTestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD").decode().strip()[:8]
 
+    def test_moved_file_compares_old_path_and_reveals_changed_imports(self):
+        self.git("init", "-q", "-b", "fixture")
+        original = "old tests/runtime.ts"
+        target = "helpers/new runtime.ts"
+        source = ("import { A } from 'a';\nimport { B } from 'old-b';\nimport { C } from 'old-c';\n"
+                  "\nexport const x = A + B + C;\n")
+        self.fixture(original, source)
+        self.commit("First location")
+        (self.folder / "helpers").mkdir()
+        self.git("mv", original, target)
+        path = self.fixture(target, source.replace("old-", "new-"))
+        start = f"open:{self.folder},wait:branch,open:{path},wait:500"
+        _, state = self.launch(steps=start + ",peek:2")
+        self.assertIn(f"@move confirmed {original} -> {target}", state)
+        self.assertIn("@changes 2m 3m\n", state)
+        self.assertIn("@folds  rows 6", state)
+        self.assertIn("@peek lines 2..<4", state)
+        self.assertIn("from 'old-b'", state)
+        self.assertIn("from 'old-c'", state)
+        _, state = self.launch(steps=start + f",open:{self.first},wait:300")
+        self.assertNotIn("@move ", state)
+        self.assertIn("@changes \n", state)
+        self.assertEqual(path.read_text(), source.replace("old-", "new-"))
+
+    def test_pure_rename_keeps_fold_and_shows_move_without_line_changes(self):
+        self.git("init", "-q", "-b", "fixture")
+        self.fixture("a.ts", "import A from 'a';\nimport B from 'b';\nimport C from 'c';\n")
+        self.commit("Initial imports")
+        self.git("mv", "a.ts", "b.ts")
+        _, state = self.launch(self.folder / "b.ts", steps="wait:500")
+        self.assertIn("@move confirmed a.ts -> b.ts", state)
+        self.assertIn("No text changes", state)
+        self.assertIn("@changes \n", state)
+        self.assertIn("@folds 1-3 ", state)
+
+    def test_unstaged_move_requires_similar_content_and_a_unique_source(self):
+        self.git("init", "-q", "-b", "fixture")
+        source = "first long line\nsecond long line\nthird long line\nfourth long line\nold\n"
+        old = self.fixture("old/note.txt", source)
+        other = self.fixture("other/note.txt", source)
+        self.commit("Two notes")
+        old.unlink()
+        path = self.fixture("new/note.txt", "unrelated\n")
+        steps = f"open:{self.folder},wait:branch,open:{path},wait:500"
+        _, state = self.launch(steps=steps)
+        self.assertNotIn("@move ", state)
+        self.fixture("new/note.txt", source.replace("old", "new"))
+        _, state = self.launch(steps=steps)
+        self.assertIn("@move possible old/note.txt -> new/note.txt", state)
+        self.assertIn("@changes 5m\n", state)
+        other.unlink()
+        _, state = self.launch(steps=steps)
+        self.assertNotIn("@move ", state)
+        self.assertIn("@changes \n", state)
+
+    def test_deleted_import_reveals_the_remaining_block_and_old_line(self):
+        self.git("init", "-q", "-b", "fixture")
+        deleted = "import Gone from 'gone';\n"
+        source = "import A from 'a';\n" + deleted + "import B from 'b';\nimport C from 'c';\n"
+        self.fixture("a.ts", source)
+        self.commit("Four imports")
+        path = self.fixture("a.ts", source.replace(deleted, ""))
+        _, state = self.launch(path, steps="wait:500,deletion:2,wait:200")
+        self.assertIn("@changes 2^\n", state)
+        self.assertIn("@folds  rows 4", state)
+        self.assertIn("@peek lines 2..<2", state)
+        self.assertIn(deleted.strip(), state)
+
+    def test_move_with_reused_source_and_partial_staging_does_not_change_index(self):
+        self.git("init", "-q", "-b", "fixture")
+        original, target = "old note.txt", "notes/東京 report.txt"
+        source = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
+        self.fixture(original, source)
+        self.commit("First location")
+        (self.folder / "notes").mkdir()
+        self.git("mv", original, target)
+        self.fixture(original, "a different file\n")
+        staged = source.replace("two", "TWO")
+        self.fixture(target, staged)
+        self.git("add", target)
+        path = self.fixture(target, staged.replace("eight", "EIGHT"))
+        index = (self.folder / ".git/index").read_bytes()
+        steps = f"open:{self.folder},wait:branch,open:{path},wait:500,peek:2"
+        _, state = self.launch(steps=steps)
+        self.assertIn(f"@move confirmed {original} -> {target}", state)
+        self.assertIn("@changes 2m 8m\n", state)
+        self.assertIn(" | two | ", state)
+        self.assertNotIn("No text changes", state)
+        self.assertEqual((self.folder / ".git/index").read_bytes(), index)
+        self.assertEqual(path.read_text(), staged.replace("eight", "EIGHT"))
+        self.assertEqual((self.folder / original).read_text(), "a different file\n")
+
+    def test_deleted_file_is_absent_in_working_tree_and_readable_in_history(self):
+        self.git("init", "-q", "-b", "fixture")
+        path = self.fixture("removed.txt", "old contents\n")
+        self.commit("Initial file")
+        path.unlink()
+        _, state = self.launch(steps=f"open:{self.folder},wait:branch,treedo:changed,wait:300")
+        self.assertNotIn("@tree removed.txt", state)
+        self.assertFalse(path.exists())
+        deleted = self.commit("Delete file")
+        state = self.review_selection(rows="1")
+        self.assertIn(f"@review {deleted} D removed.txt", state)
+        self.assertIn("@review old contents", state)
+        self.assertFalse(path.exists())
+
     def test_scopes_leave_commit_review_and_reset_the_filter(self):
         self.git("init", "-q", "-b", "fixture")
         sub = self.fixture("src/clean.txt", "clean").parent

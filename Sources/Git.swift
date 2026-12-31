@@ -26,6 +26,7 @@ enum Git {
     /// What changed in a work tree, by absolute path.
     struct Status {
         var files = [String: Character]()     // M modified, A added, ? untracked, R renamed, D deleted, U unmerged
+        var originals = [String: String]()    // repository-relative destination -> source for a rename
         var changedFolders = [String: Character]()   // every folder with a change somewhere below it: A all of it new, M else
         var untrackedFolders = [String]()     // new folders, reported whole: all in them is new
         var ignored = Set<String>()           // what .gitignore and the like leave out: files, and folders whole
@@ -187,9 +188,53 @@ enum Git {
         run(["ls-files", "-z", "-d", "--deduplicate"], in: root).map { $0.split(separator: 0).map { String(decoding: $0, as: UTF8.self) } }
     }
 
-    /// The file as committed; nil when it is not in HEAD (new, ignored, outside the tree).
-    static func head(of file: URL, root: URL) -> Data? {
-        relative(file, to: root).flatMap { run(["show", "HEAD:" + $0], in: root) }
+    struct Move: Equatable {
+        let from, to: String
+        let inferred: Bool
+    }
+
+    /// Resolve a move before reading HEAD: the destination did not exist in that commit.
+    static func baseline(of file: URL, root: URL, status: Status?) -> (data: Data?, move: Move?) {
+        guard let path = relative(file, to: root) else { return (nil, nil) }
+        func read(_ path: String) -> Data? { run(["show", "HEAD:" + path], in: root) }
+        if let source = status?.originals[path] {
+            return (read(source), Move(from: source, to: path, inferred: false))
+        }
+        let absolute = root.path + "/" + path
+        if status?.mark(of: absolute) != "?", let data = read(path) { return (data, nil) }
+        // A standalone editor has no sidebar status. Ask only if the current path was missing.
+        guard let state = status ?? Git.status(root: root) else { return (nil, nil) }
+        if let source = state.originals[path] {
+            return (read(source), Move(from: source, to: path, inferred: false))
+        }
+        // Before staging, Git reports a deletion and an untracked path. Only compare the
+        // open file, and only against a unique same-name deletion with very similar text.
+        guard state.mark(of: absolute) == "?", !state.isIgnored(absolute) else { return (nil, nil) }
+        let suffix = "/" + file.lastPathComponent
+        let deleted = state.files.keys.lazy.filter { $0.hasSuffix(suffix) && state.files[$0] == "D" }.prefix(2)
+        let limit = 1 << 20
+        guard deleted.count == 1, let old = deleted.first else { return (nil, nil) }
+        let source = String(old.dropFirst(root.path.count + 1))
+        guard let now = try? DocumentFile.read(file, limit: limit),
+              let before = run(["show", "HEAD:" + source], in: root, limit: limit),
+              before.count <= limit, similarText(before, now) else { return (nil, nil) }
+        return (before, Move(from: source, to: path, inferred: true))
+    }
+
+    private static func similarText(_ old: Data, _ new: Data) -> Bool {
+        guard !old.isEmpty, !old.contains(0), !new.contains(0) else { return false }
+        if old == new { return true }
+        let threshold = max(old.count, new.count) * 4 / 5
+        guard min(old.count, new.count) >= threshold else { return false }
+        var counts = [Data: Int]()
+        for line in old.split(separator: 10) { counts[line, default: 0] += 1 }
+        var shared = 0, matches = 0
+        for line in new.split(separator: 10) where counts[line, default: 0] > 0 {
+            counts[line, default: 0] -= 1
+            shared += line.count + 1
+            matches += 1
+        }
+        return matches >= 3 && shared >= threshold
     }
 
     static func status(root: URL) -> Status? {
@@ -201,7 +246,10 @@ enum Git {
         while let entry = entries.popFirst() {
             guard entry.count > 3 else { continue }
             let code = entry.prefix(2), name = String(entry.dropFirst(3))
-            if code.contains("R") || code.contains("C") { entries = entries.dropFirst() }   // followed by the old name
+            if code.contains("R") || code.contains("C") {
+                guard let source = entries.popFirst() else { return nil }
+                if code.contains("R") { status.originals[name] = source }
+            }
             let path = root.path + "/" + (name.hasSuffix("/") ? String(name.dropLast()) : name)
             if code == "!!" { status.ignored.insert(path); continue }   // not a change: it only reads paler in the tree
             let unmerged = code.contains("U") || code == "AA" || code == "DD"

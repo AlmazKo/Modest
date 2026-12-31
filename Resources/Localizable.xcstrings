@@ -2060,6 +2060,17 @@
           }
         }
       },
+      "git.moved": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Moved"
+            }
+          }
+        }
+      },
       "git.nextCommit": {
         "extractionState": "manual",
         "localizations": {
@@ -2188,6 +2199,17 @@
             "stringUnit": {
               "state": "translated",
               "value": "%@%% changed"
+            }
+          }
+        }
+      },
+      "git.possibleMove": {
+        "extractionState": "manual",
+        "localizations": {
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Possible move"
             }
           }
         }

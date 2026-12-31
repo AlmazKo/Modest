@@ -1,5 +1,6 @@
 struct Fold: Equatable {
     var head: Int, last: Int
+    var automatic = false
 }
 
 /// Scans a snapshot of the lines. The view owns the active folds and caches results between edits.

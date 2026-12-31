@@ -340,6 +340,11 @@ enum FileIcon {
         line([(8.5, 11.5), (8.5, 8), (10.9, 6.4)])
     }
 
+    static let moved = template("Moved") {
+        line([(2, 13), (2, 6), (14, 6)], width: 1.6)
+        line([(10, 10), (14, 6), (10, 2)], width: 1.6)
+    }
+
     static let changes = template("Changed files") {
         line([(4, 9.5), (12, 9.5)])
         line([(8, 13.5), (8, 5.5)])
