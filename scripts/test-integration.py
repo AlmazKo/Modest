@@ -1311,6 +1311,18 @@ class SessionTests(AppTestCase):
         # (a state file is read whole or not at all: the lists are always there)
         (self.work / "state.json").write_text(json.dumps({"files": [], "folders": [], **values}))
 
+    def test_scrolled_file_restores_with_sidebar_minimap_and_status_bar(self):
+        path = self.fixture("topic.ts", "".join(f"const value{i} = {i};\n" for i in range(67)))
+        self.state(lastFolder=str(self.folder), lastFile=str(path), tabs=[str(self.first), str(path)],
+                   folders=[str(self.folder)], files=[{"path": str(path), "line": 0, "column": 0, "top": 29}])
+        text, meta = self.launch(welcome=True, steps="wait:400",
+                                 args=("-minimap", "YES", "-statusBar", "YES", "-toolbarInset", "8",
+                                       "-softWrap", "NO", "-fontSize", "12", "-windowFrame", "{{40, 40}, {900, 520}}"))
+        self.assertEqual(text, path.read_text())
+        self.assertIn("@tabs first.txt | [topic.ts]", meta)
+        self.assertIn("@folder " + str(self.folder) + "\n", meta)
+        self.assertIn("@folds  rows 68 top 30", meta)
+
     def test_tabs_folder_and_caret_come_back(self):
         self.state(lastFolder=str(self.folder), lastFile=str(self.second), tabs=[str(self.first), str(self.second)],
                    folders=[str(self.folder)], files=[{"path": str(self.second), "line": 0, "column": 4, "top": 0}])

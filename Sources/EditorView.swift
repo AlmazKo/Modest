@@ -940,6 +940,9 @@ final class EditorView: NSView, @MainActor NSTextInputClient {
     private func build(onScreen: Bool = false) {
         if onScreen { caretFrames.removeAll(keepingCapacity: true) }
         inst.removeAll(keepingCapacity: true)
+        // Restoring the sidebar can briefly leave the entire editor behind the toolbar.
+        // Wait for the next layout before clamping scroll or computing visible line ranges.
+        guard viewH > inset else { return }
         if let excerpt { scrollY = excerpt.lowerBound * atlas.cellH; scrollX = 0 }   // (no wrapping, no folds: a row is a line)
         placePeek()
         caretLinesMoved()
